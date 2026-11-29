@@ -49,6 +49,7 @@ type ApiCategory = {
   subcategories: {
     subcategory_id: number;
     name: string;
+    item_count: number;
   }[];
 };
 
@@ -64,6 +65,7 @@ function mapApiCategory(item: ApiCategory): Category {
     subcategories: item.subcategories.map((sub) => ({
       id: sub.subcategory_id,
       name: sub.name,
+      itemCount: Number(sub.item_count),
     })),
   };
 }

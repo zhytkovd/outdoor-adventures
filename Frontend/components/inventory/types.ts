@@ -19,8 +19,9 @@ export interface User {
 }
 
 export interface Subcategory {
-    id: number
-    name: string
+  id: number;
+  name: string;
+  itemCount?: number;
 }
 
 export interface Category {

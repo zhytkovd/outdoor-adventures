@@ -4,15 +4,19 @@ const pool = require("../../db");
 async function listCategories() {
   const [rows] = await pool.query(
     `SELECT c.category_id, c.name AS category_name,
-        c.code, c.description, c.icon,
-        s.subcategory_id, s.name AS subcategory_name,
-        (SELECT COUNT(*)
-        FROM gear AS g
-        WHERE g.category_id = c.category_id) AS item_count
-        FROM categories AS c
-        LEFT JOIN subcategories AS s
-        ON c.category_id = s.category_id
-        ORDER BY c.name, s.name`,
+      c.code, c.description, c.icon,
+      s.subcategory_id, s.name AS subcategory_name,
+      (SELECT COUNT(*)
+      FROM gear AS g
+      WHERE g.subcategory_id = s.subcategory_id
+      ) AS subcategory_item_count,
+      (SELECT COUNT(*)
+      FROM gear AS g
+      WHERE g.category_id = c.category_id) AS item_count
+      FROM categories AS c
+      LEFT JOIN subcategories AS s
+      ON c.category_id = s.category_id
+      ORDER BY c.name, s.name`,
   );
   const categories = new Map();
 
@@ -33,6 +37,7 @@ async function listCategories() {
       const subcategory = {
         subcategory_id: row.subcategory_id,
         name: row.subcategory_name,
+        item_count: Number(row.subcategory_item_count),
       };
       categories.get(row.category_id).subcategories.push(subcategory);
     }
