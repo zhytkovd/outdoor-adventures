@@ -1,8 +1,8 @@
 const pool = require("../../db");
 
 async function getDashboardStats() {
-    // counts reserved, rentals, due soon and overdue
-    // returns them in a JSON
+  // counts reserved, rentals, due soon and overdue
+  // returns them in a JSON
   const [rows] = await pool.query(`
         SELECT
             COUNT(CASE WHEN status = 'approved'
@@ -30,31 +30,37 @@ async function getDashboardStats() {
     reserved: rows[0].reserved,
     active: rows[0].active,
     dueSoon: rows[0].dueSoon,
-    overdue: rows[0].overdue,   
-
+    overdue: rows[0].overdue,
   };
 }
 
 async function getRecentRentals() {
-    const [rows] = await pool.query(`
+  const [rows] = await pool.query(`
         SELECT
-    r.reservation_id,
-    u.name AS student,
-    g.name AS gear,
-    r.checkin_date,
-    r.status
+        r.reservation_id,
+        u.name AS student,
+        GROUP_CONCAT(
+            COALESCE(g.name, gs.name)
+            ORDER BY COALESCE(g.name, gs.name)
+            SEPARATOR ', '
+        ) AS gear,
+        r.checkin_date,
+        r.status
     FROM reservations AS r
     JOIN users AS u ON r.user_id = u.bnumber
     LEFT JOIN reservation_items AS ri ON r.reservation_id = ri.reservation_id
     LEFT JOIN gear AS g ON ri.gear_id = g.gear_id
-    ORDER BY r.reservation_date DESC
+    LEFT JOIN gear_sets AS gs ON ri.set_id = gs.set_id
+    GROUP BY
+        r.reservation_id,
+        u.name,
+        r.checkin_date,
+        r.status,
+        r.reservation_date
+    ORDER BY r.reservation_date DESC, r.reservation_id DESC
     LIMIT 10;`);
-        
-    return rows;
 
-  }
-
+  return rows;
+}
 
 module.exports = { getDashboardStats, getRecentRentals };
-
-

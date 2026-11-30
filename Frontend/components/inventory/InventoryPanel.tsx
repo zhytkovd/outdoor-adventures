@@ -49,6 +49,7 @@ type ApiCategory = {
   subcategories: {
     subcategory_id: number;
     name: string;
+    item_count?: number | string;
   }[];
 };
 
@@ -64,6 +65,7 @@ function mapApiCategory(item: ApiCategory): Category {
     subcategories: item.subcategories.map((sub) => ({
       id: sub.subcategory_id,
       name: sub.name,
+      itemCount: Number(sub.item_count ?? 0),
     })),
   };
 }
@@ -376,7 +378,7 @@ export function InventoryPanel({
   const renderPage = () => {
     switch (page) {
       case "dashboard":
-        return <DashboardPage rentals={initialRentals} />;
+        return <DashboardPage />;
 
       case "gear":
         return <GearPage gear={gear} navigate={navigate} />;
