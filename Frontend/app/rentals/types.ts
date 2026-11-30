@@ -163,3 +163,28 @@ export interface CreateReservationPayload {
   staffId?: string;
   sendEmail?: boolean;
 }
+
+export interface RentalUserAnalyticsRenter {
+  bNumber: string;
+  name: string;
+  email: string;
+  role: BereaRole;
+  reservationCount: number;
+}
+
+export interface RentalUserAnalytics {
+  activeAccountsCount: number;
+  activeRentersNow: number;
+  uniqueRentersInRange: number;
+  totalReservationsInRange: number;
+  byRole: {
+    student: number;
+    faculty: number;
+    staff: number;
+  };
+  range: {
+    startDate: string | null;
+    endDate: string | null;
+  };
+  renters: RentalUserAnalyticsRenter[];
+}

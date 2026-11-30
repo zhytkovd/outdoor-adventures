@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import type {
   UserInfo,
   BereaRole,
@@ -10,6 +10,7 @@ import type {
   ReservationStatus,
   ReservationItem,
   Fulfillment,
+  RentalUserAnalytics,
 } from './types';
 import { roleLabel } from './types';
 import {
@@ -21,6 +22,8 @@ import {
   checkInReservation,
   updateReservationNotes,
   markGearReadyInDb,
+  fetchRentalUserAnalytics,
+  computeRentalUserAnalyticsFromReservations,
   formatDateTimeShort,
   formatDateTimeFull,
   sendEmailViaBackend,
@@ -79,8 +82,10 @@ function EmailStudentModal({
     notice ? { variant: 'warning', text: notice } : null
   );
 
+  const hasValidRecipient = Boolean(initialTo && initialTo.includes('@'));
+
   const handleSendViaBackend = async () => {
-    if (!subject.trim() || !body.trim()) return;
+    if (!hasValidRecipient || !subject.trim() || !body.trim()) return;
     setSending(true);
     setStatusMsg(null);
     try {
@@ -110,6 +115,13 @@ function EmailStudentModal({
   };
 
   const handleOpenMailClient = () => {
+    if (!hasValidRecipient) {
+      setStatusMsg({
+        variant: 'warning',
+        text: 'This reservation has no valid recipient email address on file.',
+      });
+      return;
+    }
     window.location.href = buildMailtoHref({
       to: initialTo,
       subject: subject.trim(),
@@ -124,10 +136,10 @@ function EmailStudentModal({
       onClose={() => !sending && onClose()}
       footer={
         <>
-          <Btn variant="secondary" onClick={handleOpenMailClient} disabled={sending}>
+          <Btn variant="secondary" onClick={handleOpenMailClient} disabled={sending || !hasValidRecipient}>
             Open in Email Client
           </Btn>
-          <Btn variant="primary" onClick={handleSendViaBackend} disabled={sending || !subject.trim() || !body.trim()}>
+          <Btn variant="primary" onClick={handleSendViaBackend} disabled={sending || !hasValidRecipient || !subject.trim() || !body.trim()}>
             <MailIcon size={14} /> {sending ? 'Sending…' : 'Send Email'}
           </Btn>
           <Btn variant="ghost" onClick={onClose} disabled={sending}>Close</Btn>
@@ -135,6 +147,13 @@ function EmailStudentModal({
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {!hasValidRecipient && (
+          <AlertBanner
+            variant="warning"
+            title="Missing recipient email"
+            body="No email address is recorded for this renter."
+          />
+        )}
         {statusMsg && (
           <AlertBanner
             variant={statusMsg.variant}
@@ -841,10 +860,12 @@ function ReservationModal({
 // ── Check-in modal ─────────────────────────────────────────────────────────────
 function CheckInModal({
   res,
+  busy,
   onClose,
   onConfirm,
 }: {
   res: Reservation;
+  busy: boolean;
   onClose: () => void;
   onConfirm: (condition: GearCondition, needsCleaning: boolean, notes: string) => void;
 }) {
@@ -856,17 +877,17 @@ function CheckInModal({
   return (
     <Modal
       title={`Check In Reservation #${res.id}`}
-      onClose={onClose}
+      onClose={() => !busy && onClose()}
       footer={
         <>
           <Btn
             variant="primary"
-            onClick={() => { if (condition) onConfirm(condition, needsCleaning, notes); }}
-            disabled={!condition}
+            onClick={() => { if (condition && !busy) onConfirm(condition, needsCleaning, notes); }}
+            disabled={!condition || busy}
           >
-            Confirm check in
+            {busy ? 'Checking in…' : 'Confirm check in'}
           </Btn>
-          <Btn variant="ghost" onClick={onClose}>Cancel</Btn>
+          <Btn variant="ghost" onClick={onClose} disabled={busy}>Cancel</Btn>
         </>
       }
     >
@@ -915,6 +936,227 @@ function CheckInModal({
         </Field>
       </div>
     </Modal>
+  );
+}
+
+// ── Rental User Analytics (Active Users + Unique Renters by Time Range) ──────
+type RangePreset = '7d' | '30d' | 'semester' | 'all' | 'custom';
+
+function computePresetRange(preset: RangePreset): { start: string | null; end: string | null } {
+  const today = todayISO();
+  if (preset === '7d') return { start: addDays(today, -6), end: today };
+  if (preset === '30d') return { start: addDays(today, -29), end: today };
+  if (preset === 'semester') return { start: addDays(today, -120), end: today };
+  return { start: null, end: null };
+}
+
+function RentalUserAnalyticsPanel({ reservations }: { reservations: Reservation[] }) {
+  const [preset, setPreset] = useState<RangePreset>('30d');
+  const [customStart, setCustomStart] = useState(() => addDays(todayISO(), -29));
+  const [customEnd, setCustomEnd] = useState(() => todayISO());
+  const [showActiveInfo, setShowActiveInfo] = useState(false);
+  const [showRenterList, setShowRenterList] = useState(false);
+  const [loading, setLoading] = useState(false);
+
+  const effectiveRange = useMemo(() => {
+    if (preset === 'custom') {
+      return {
+        start: customStart || null,
+        end: customEnd || null,
+      };
+    }
+    return computePresetRange(preset);
+  }, [preset, customStart, customEnd]);
+
+  const invalidCustomRange =
+    preset === 'custom' &&
+    Boolean(effectiveRange.start && effectiveRange.end && effectiveRange.start > effectiveRange.end);
+
+  const [analytics, setAnalytics] = useState<RentalUserAnalytics>(() =>
+    computeRentalUserAnalyticsFromReservations(reservations, effectiveRange.start, effectiveRange.end)
+  );
+
+  useEffect(() => {
+    if (invalidCustomRange) return;
+    let active = true;
+    setLoading(true);
+    fetchRentalUserAnalytics(effectiveRange.start, effectiveRange.end, reservations)
+      .then(data => {
+        if (active) setAnalytics(data);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [effectiveRange.start, effectiveRange.end, invalidCustomRange, reservations]);
+
+  const presetOptions: { key: RangePreset; label: string }[] = [
+    { key: '7d', label: 'Last 7 Days' },
+    { key: '30d', label: 'Last 30 Days' },
+    { key: 'semester', label: 'Semester (120d)' },
+    { key: 'all', label: 'All Time' },
+    { key: 'custom', label: 'Custom Range' },
+  ];
+
+  return (
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(290px, 1fr))', gap: 16, marginBottom: 24 }}>
+      {/* Active Users card with explanation & tooltip */}
+      <Card style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: C.ts }}>
+            Active Users
+          </div>
+          <div style={{ position: 'relative' }}>
+            <button
+              type="button"
+              onClick={() => setShowActiveInfo(v => !v)}
+              aria-label="What does Active Users mean?"
+              title="Active Users = renters with an open reservation right now (Pending, Approved, or Checked Out), plus total registered accounts that are not deactivated."
+              style={{
+                width: 22,
+                height: 22,
+                borderRadius: '50%',
+                border: `1px solid ${C.border}`,
+                backgroundColor: showActiveInfo ? C.pine : C.sand,
+                color: showActiveInfo ? '#fff' : C.ts,
+                fontSize: 12,
+                fontWeight: 700,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                fontFamily: 'inherit',
+              }}
+            >
+              ?
+            </button>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 16, flexWrap: 'wrap' }}>
+          <div>
+            <span style={{ fontSize: 30, fontWeight: 700, color: C.pine, lineHeight: 1 }}>
+              {analytics.activeRentersNow}
+            </span>
+            <span style={{ fontSize: 13, color: C.ts, marginLeft: 6 }}>
+              with open rentals
+            </span>
+          </div>
+          <div style={{ fontSize: 13, color: C.ts, borderLeft: `1px solid ${C.border}`, paddingLeft: 14 }}>
+            <strong style={{ color: C.tp }}>{analytics.activeAccountsCount}</strong> active accounts
+          </div>
+        </div>
+
+        <p style={{ fontSize: 12.5, color: C.ts, margin: 0, lineHeight: 1.45 }}>
+          <strong>Active Users</strong> counts renters who currently have a Pending, Approved, or Checked Out reservation, alongside all registered Berea renter accounts enabled to borrow gear.
+        </p>
+
+        {showActiveInfo && (
+          <div style={{ fontSize: 12, color: C.tp, backgroundColor: '#EEF3F8', border: '1px solid #C0D2E4', borderRadius: 8, padding: '8px 10px', lineHeight: 1.45 }}>
+            <div>• <strong>Open rentals ({analytics.activeRentersNow}):</strong> Distinct users with gear currently reserved or checked out.</div>
+            <div style={{ marginTop: 3 }}>• <strong>Active accounts ({analytics.activeAccountsCount}):</strong> Registered renters in the database whose account is active (not deactivated).</div>
+          </div>
+        )}
+      </Card>
+
+      {/* Unique Renters by Time Range card */}
+      <Card style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+          <div style={{ fontSize: 12, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.05em', color: C.ts }}>
+            Unique Renters by Time Range
+          </div>
+          {loading && <span style={{ fontSize: 11, color: C.td }}>Updating…</span>}
+        </div>
+
+        {/* Preset pills */}
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {presetOptions.map(opt => {
+            const active = preset === opt.key;
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                onClick={() => setPreset(opt.key)}
+                style={{
+                  padding: '4px 10px',
+                  borderRadius: 999,
+                  border: `1px solid ${active ? C.pine : C.border}`,
+                  backgroundColor: active ? C.pine : C.surface,
+                  color: active ? '#fff' : C.ts,
+                  fontSize: 12,
+                  fontWeight: 500,
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                }}
+              >
+                {opt.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {preset === 'custom' && (
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <Field label="From date">
+              <DateInput value={customStart} onChange={setCustomStart} min="2020-01-01" />
+            </Field>
+            <Field label="To date" error={invalidCustomRange ? 'End date must be on or after start date' : undefined}>
+              <DateInput value={customEnd} onChange={setCustomEnd} min={customStart || '2020-01-01'} />
+            </Field>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+          <div>
+            <span style={{ fontSize: 30, fontWeight: 700, color: C.tp, lineHeight: 1 }}>
+              {invalidCustomRange ? '—' : analytics.uniqueRentersInRange}
+            </span>
+            <span style={{ fontSize: 13, color: C.ts, marginLeft: 8 }}>
+              unique user{analytics.uniqueRentersInRange !== 1 ? 's' : ''} rented
+              {!invalidCustomRange && (
+                <> ({analytics.totalReservationsInRange} reservation{analytics.totalReservationsInRange !== 1 ? 's' : ''})</>
+              )}
+            </span>
+          </div>
+
+          {!invalidCustomRange && analytics.renters.length > 0 && (
+            <Btn variant="ghost" size="sm" onClick={() => setShowRenterList(v => !v)}>
+              {showRenterList ? 'Hide list' : `View renters (${analytics.renters.length})`}
+            </Btn>
+          )}
+        </div>
+
+        {!invalidCustomRange && (
+          <div style={{ fontSize: 12, color: C.ts, display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+            <span>Students: <strong style={{ color: C.tp }}>{analytics.byRole.student}</strong></span>
+            <span>Faculty: <strong style={{ color: C.tp }}>{analytics.byRole.faculty}</strong></span>
+            <span>Staff: <strong style={{ color: C.tp }}>{analytics.byRole.staff}</strong></span>
+            {effectiveRange.start && effectiveRange.end && (
+              <span style={{ color: C.td, marginLeft: 'auto' }}>
+                {effectiveRange.start} → {effectiveRange.end}
+              </span>
+            )}
+          </div>
+        )}
+
+        {showRenterList && !invalidCustomRange && analytics.renters.length > 0 && (
+          <div style={{ borderTop: `1px solid ${C.border}`, paddingTop: 10, maxHeight: 150, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {analytics.renters.map(u => (
+              <div key={u.bNumber} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: C.ts, gap: 8 }}>
+                <span>
+                  <strong style={{ color: C.tp }}>{u.name}</strong> ({u.bNumber} · {roleLabel(u.role)})
+                </span>
+                <span style={{ whiteSpace: 'nowrap' }}>
+                  {u.reservationCount} rental{u.reservationCount !== 1 ? 's' : ''}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+    </div>
   );
 }
 
@@ -1004,6 +1246,7 @@ export function StaffDashboard({
   const [viewRes, setViewRes] = useState<Reservation | null>(null);
   const [editMode, setEditMode] = useState(false);
   const [checkInRes, setCheckInRes] = useState<Reservation | null>(null);
+  const [checkingIn, setCheckingIn] = useState(false);
   const [denyTarget, setDenyTarget] = useState<Reservation | null>(null);
   const [denying, setDenying] = useState(false);
   const [showManualModal, setShowManualModal] = useState(false);
@@ -1185,6 +1428,8 @@ export function StaffDashboard({
     needsCleaning: boolean,
     notes: string
   ) => {
+    if (checkingIn) return;
+    setCheckingIn(true);
     try {
       const result = await checkInReservation(
         resObj.id,
@@ -1245,6 +1490,8 @@ export function StaffDashboard({
       );
     } catch {
       showToast(`Failed to check in reservation ${resObj.id}.`);
+    } finally {
+      setCheckingIn(false);
     }
   };
 
@@ -1334,6 +1581,9 @@ export function StaffDashboard({
           </Btn>
         </div>
       </div>
+
+      {/* Rental User Analytics: Active Users + Unique Renters by Time Range */}
+      <RentalUserAnalyticsPanel reservations={reservations} />
 
       {/* OAP Cleaning & Damage Maintenance Queue */}
       {flaggedGear.length > 0 && (
@@ -1498,6 +1748,7 @@ export function StaffDashboard({
       {checkInRes && (
         <CheckInModal
           res={checkInRes}
+          busy={checkingIn}
           onClose={() => setCheckInRes(null)}
           onConfirm={(condition, needsCleaning, notes) =>
             handleCheckIn(checkInRes, condition, needsCleaning, notes)

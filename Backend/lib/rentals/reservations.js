@@ -131,10 +131,12 @@ async function resolveValidStaffUsername(conn, candidate) {
 
 async function insertHistory(conn, staffUsername, entityType, entityId, action, amount = null, notes = null) {
   if (!staffUsername) return;
+  // edit_history.action is VARCHAR(100); keep action within column limit and store details in notes (TEXT).
+  const safeAction = String(action || 'Updated').trim().slice(0, 100);
   await conn.query(
     `INSERT INTO edit_history (staff_id, entity_type, entity_id, action, amount, notes)
      VALUES (?, ?, ?, ?, ?, ?)`,
-    [staffUsername, entityType, String(entityId), action, amount, notes]
+    [staffUsername, entityType, String(entityId), safeAction, amount, notes]
   );
 }
 
@@ -356,6 +358,16 @@ export async function createReservationInDb(payload, staffAccount = null) {
         await conn.query(`UPDATE users SET name = ? WHERE bnumber = ?`, [name, bNumber]);
       }
     } else {
+      const [[emailOwner]] = await conn.query(
+        `SELECT bnumber FROM users WHERE email = ?`,
+        [email]
+      );
+      if (emailOwner) {
+        throw new RentalError(
+          'This @berea.edu email is already registered under a different B#.',
+          409
+        );
+      }
       const insertRole = requestedRole === 'oap' ? 'staff' : requestedRole;
       effectiveRole = insertRole;
       await conn.query(
@@ -364,10 +376,18 @@ export async function createReservationInDb(payload, staffAccount = null) {
       );
     }
 
-    // Validate live catalog items & availability
+    // Validate live catalog items & availability (including combined individual + set demand per underlying gear_id)
     const catalog = await getAllItems(conn);
     const catalogById = new Map(catalog.map(i => [i.id, i]));
+    const [setItemRows] = await conn.query(`SELECT set_id, gear_id, quantity FROM set_items`);
+    const partsBySet = new Map();
+    for (const row of setItemRows) {
+      if (!partsBySet.has(row.set_id)) partsBySet.set(row.set_id, []);
+      partsBySet.get(row.set_id).push(row);
+    }
+
     const requestedTotals = new Map();
+    const underlyingGearDemand = new Map();
 
     const parsedItems = items.map(item => {
       const parsed = parseItemId(item.itemId);
@@ -395,6 +415,22 @@ export async function createReservationInDb(payload, staffAccount = null) {
       }
       requestedTotals.set(item.itemId, nextRequested);
 
+      // Accumulate underlying gear_id demand so mixed individual gear + sets cannot overbook shared stock
+      if (parsed.kind === 'gear') {
+        underlyingGearDemand.set(
+          parsed.dbId,
+          (underlyingGearDemand.get(parsed.dbId) || 0) + qty
+        );
+      } else {
+        const parts = partsBySet.get(parsed.dbId) || [];
+        for (const p of parts) {
+          underlyingGearDemand.set(
+            p.gear_id,
+            (underlyingGearDemand.get(p.gear_id) || 0) + qty * Number(p.quantity)
+          );
+        }
+      }
+
       const pickupSql = combineDateTimeSql(item.dateNeeded, item.pickupTime, '09:00');
       const returnSql = combineDateTimeSql(item.returnDate, item.returnTime, '17:00');
       if (returnSql <= pickupSql) {
@@ -417,6 +453,16 @@ export async function createReservationInDb(payload, staffAccount = null) {
         deliveryLocation: item.fulfillment === 'Delivery' ? String(item.deliveryLocation || '').trim() || undefined : undefined,
       };
     });
+
+    for (const [gearDbId, totalNeeded] of underlyingGearDemand.entries()) {
+      const gearItem = catalogById.get(formatGearId(gearDbId));
+      if (!gearItem || totalNeeded > gearItem.availableQuantity) {
+        throw new RentalError(
+          `Not enough stock for ${gearItem ? gearItem.name : formatGearId(gearDbId)}: requested ${totalNeeded} across items/sets, only ${gearItem ? gearItem.availableQuantity : 0} available.`,
+          409
+        );
+      }
+    }
 
     // Compute reservation-level earliest checkout & latest checkin
     const earliestCheckout = parsedItems.map(i => i.pickupSql).sort()[0];
@@ -666,4 +712,91 @@ export async function markGearReadyInDb(gearIdStr, staffAccount = null, fallback
   } finally {
     conn.release();
   }
+}
+
+/**
+ * Rental-only user analytics for StaffDashboard:
+ * - activeAccountsCount: registered renter accounts in `users` with is_active = TRUE.
+ * - activeRentersNow: distinct renters who currently have an open reservation
+ *   (status IN ('pending', 'approved', 'checked_out')).
+ * - uniqueRentersInRange: distinct renters who placed non-denied/non-cancelled
+ *   reservations whose checkout_date falls within [startDate, endDate] (inclusive).
+ */
+export async function getRentalUserAnalytics({ startDate = null, endDate = null } = {}, db = pool) {
+  const isoDate = /^\d{4}-\d{2}-\d{2}$/;
+  if (startDate && !isoDate.test(startDate)) {
+    throw new RentalError('Invalid start date format. Expected YYYY-MM-DD.', 400);
+  }
+  if (endDate && !isoDate.test(endDate)) {
+    throw new RentalError('Invalid end date format. Expected YYYY-MM-DD.', 400);
+  }
+  if (startDate && endDate && startDate > endDate) {
+    throw new RentalError('Start date cannot be after end date.', 400);
+  }
+
+  const whereParts = [`r.status NOT IN ('denied', 'cancelled')`];
+  const params = [];
+  if (startDate) {
+    whereParts.push(`r.checkout_date >= ?`);
+    params.push(`${startDate} 00:00:00`);
+  }
+  if (endDate) {
+    whereParts.push(`r.checkout_date <= ?`);
+    params.push(`${endDate} 23:59:59`);
+  }
+  const whereClause = whereParts.join(' AND ');
+
+  const [[activeAcctRows], [activeNowRows], [rangeRows]] = await Promise.all([
+    db.query(`SELECT COUNT(*) AS count FROM users WHERE is_active = TRUE`),
+    db.query(`
+      SELECT COUNT(DISTINCT user_id) AS count
+      FROM reservations
+      WHERE status IN ('pending', 'approved', 'checked_out')
+    `),
+    db.query(
+      `SELECT
+         u.bnumber,
+         u.name,
+         u.email,
+         u.role,
+         COUNT(r.reservation_id) AS reservation_count
+       FROM reservations r
+       JOIN users u ON u.bnumber = r.user_id
+       WHERE ${whereClause}
+       GROUP BY u.bnumber, u.name, u.email, u.role
+       ORDER BY reservation_count DESC, u.name ASC`,
+      params
+    ),
+  ]);
+
+  const byRole = { student: 0, faculty: 0, staff: 0 };
+  let totalReservationsInRange = 0;
+
+  const uniqueRenters = rangeRows.map(row => {
+    const count = Number(row.reservation_count) || 0;
+    totalReservationsInRange += count;
+    if (row.role === 'student') byRole.student += 1;
+    else if (row.role === 'faculty') byRole.faculty += 1;
+    else byRole.staff += 1;
+    return {
+      bNumber: row.bnumber,
+      name: row.name,
+      email: row.email,
+      role: row.role,
+      reservationCount: count,
+    };
+  });
+
+  return {
+    activeAccountsCount: Number(activeAcctRows[0]?.count || 0),
+    activeRentersNow: Number(activeNowRows[0]?.count || 0),
+    uniqueRentersInRange: uniqueRenters.length,
+    totalReservationsInRange,
+    byRole,
+    range: {
+      startDate: startDate || null,
+      endDate: endDate || null,
+    },
+    renters: uniqueRenters,
+  };
 }

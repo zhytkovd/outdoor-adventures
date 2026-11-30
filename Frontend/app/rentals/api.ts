@@ -10,6 +10,7 @@ import type {
   PublicReservationLookup,
   EditHistoryEntry,
   EmailSendResult,
+  RentalUserAnalytics,
 } from './types';
 
 const API_BASE = '/api/rentals';
@@ -505,8 +506,6 @@ export async function updateReservationStatus(
   const action =
     status === 'Checked Out'
       ? 'Checked Out gear'
-      : status === 'Denied' && options?.denialReason?.trim()
-      ? `Ticket status set to Denied — ${options.denialReason.trim()}`
       : `Ticket status set to ${status}`;
 
   const historyEntry: EditHistoryEntry = {
@@ -656,5 +655,98 @@ export async function markGearReadyInDb(
     return await res.json();
   } catch {
     return { gearId };
+  }
+}
+
+/**
+ * Compute rental-only user analytics locally from loaded reservations
+ * (used as instant fallback when the backend analytics endpoint is unavailable).
+ */
+export function computeRentalUserAnalyticsFromReservations(
+  reservations: Reservation[],
+  startDate: string | null,
+  endDate: string | null
+): RentalUserAnalytics {
+  const allUsers = new Set<string>();
+  const activeNowUsers = new Set<string>();
+  const rangeMap = new Map<
+    string,
+    { bNumber: string; name: string; email: string; role: BereaRole; reservationCount: number }
+  >();
+  let totalReservationsInRange = 0;
+
+  for (const r of reservations) {
+    const bNum = r.user.bNumber.toUpperCase();
+    allUsers.add(bNum);
+
+    if (r.status === 'Pending' || r.status === 'Approved' || r.status === 'Checked Out') {
+      activeNowUsers.add(bNum);
+    }
+
+    if (r.status === 'Denied') continue;
+
+    // Match backend logic: use earliest item pickup/checkout date (fallback to submittedAt)
+    const checkoutDay =
+      r.items.map(i => i.dateNeeded).filter(Boolean).sort()[0] || r.submittedAt || '';
+
+    if (startDate && (!checkoutDay || checkoutDay < startDate)) continue;
+    if (endDate && (!checkoutDay || checkoutDay > endDate)) continue;
+
+    totalReservationsInRange += 1;
+    const prev = rangeMap.get(bNum);
+    if (prev) {
+      prev.reservationCount += 1;
+    } else {
+      rangeMap.set(bNum, {
+        bNumber: bNum,
+        name: r.user.name,
+        email: r.user.email,
+        role: r.user.userType,
+        reservationCount: 1,
+      });
+    }
+  }
+
+  const renters = Array.from(rangeMap.values()).sort(
+    (a, b) => b.reservationCount - a.reservationCount || a.name.localeCompare(b.name)
+  );
+  const byRole = { student: 0, faculty: 0, staff: 0 };
+  for (const u of renters) {
+    if (u.role === 'student') byRole.student += 1;
+    else if (u.role === 'faculty') byRole.faculty += 1;
+    else byRole.staff += 1;
+  }
+
+  return {
+    activeAccountsCount: allUsers.size,
+    activeRentersNow: activeNowUsers.size,
+    uniqueRentersInRange: renters.length,
+    totalReservationsInRange,
+    byRole,
+    range: { startDate, endDate },
+    renters,
+  };
+}
+
+/**
+ * Fetch rental-only user analytics from GET /api/rentals/analytics.
+ * Falls back cleanly to local calculation from `fallbackReservations` if offline.
+ */
+export async function fetchRentalUserAnalytics(
+  startDate: string | null,
+  endDate: string | null,
+  fallbackReservations: Reservation[]
+): Promise<RentalUserAnalytics> {
+  const params = new URLSearchParams();
+  if (startDate) params.set('start', startDate);
+  if (endDate) params.set('end', endDate);
+  const qs = params.toString();
+
+  try {
+    const res = await fetch(`${API_BASE}/analytics${qs ? `?${qs}` : ''}`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } catch {
+    return computeRentalUserAnalyticsFromReservations(fallbackReservations, startDate, endDate);
   }
 }

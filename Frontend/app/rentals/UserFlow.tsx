@@ -477,9 +477,12 @@ function Screen3({
 
   const validate = () => {
     const e: Record<string, string> = {};
+    const parsedQty = parseInt(quantity, 10);
     if (!selectedItemId) e.item = 'Please select an item';
     if (selectedItem && netAvailable <= 0) {
       e.item = 'All available units of this item are already in your reservation';
+    } else if (selectedItem && (!Number.isInteger(parsedQty) || parsedQty <= 0 || parsedQty > netAvailable)) {
+      e.item = `Select a quantity between 1 and ${netAvailable}`;
     }
     if (!dateNeeded) e.dateNeeded = 'Please select a pickup/start date';
     if (!pickupTime) e.pickupTime = `Please select a ${delivery ? 'delivery' : 'pickup'} time`;
@@ -885,6 +888,10 @@ function Screen5({
   const draft = buildReceiptEmailDraft(reservation);
 
   const handleEmailReceipt = async () => {
+    if (!draft.to || !draft.to.includes('@')) {
+      showToast('No email address is attached to this reservation. Use Copy or Print Receipt instead.');
+      return;
+    }
     setSendingEmail(true);
     try {
       const result = await sendEmailViaBackend({
