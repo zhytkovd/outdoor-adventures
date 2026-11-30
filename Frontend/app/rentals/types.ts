@@ -76,7 +76,9 @@ export interface CartItem {
   isSet?: boolean;
   quantity: number;
   dateNeeded: string;
+  pickupTime: string;
   returnDate: string;
+  returnTime: string;
   fulfillment: Fulfillment;
   deliveryLocation?: string;
 }
@@ -87,9 +89,17 @@ export interface ReservationItem {
   isSet?: boolean;
   quantity: number;
   dateNeeded: string;
+  pickupTime?: string;
   returnDate: string;
+  returnTime?: string;
   fulfillment: Fulfillment;
   deliveryLocation?: string;
+}
+
+export interface EmailSendResult {
+  sent: boolean;
+  configured: boolean;
+  error?: string;
 }
 
 export interface EditHistoryEntry {
@@ -114,12 +124,14 @@ export interface Reservation {
   status: ReservationStatus;
   notes: string;
   conditionNotes: string;
+  denialReason?: string;
   submittedAt: string;
   checkoutDate?: string;
   checkinDate?: string;
   returnCondition?: GearCondition;
   needsCleaning?: boolean;
   editHistory: EditHistoryEntry[];
+  emailResult?: EmailSendResult | null;
 }
 
 export interface PublicReservationLookup {
@@ -127,7 +139,9 @@ export interface PublicReservationLookup {
   status: ReservationStatus;
   submittedAt: string;
   pickupDate: string;
+  pickupTime?: string;
   returnDate: string;
+  returnTime?: string;
   checkoutDate?: string;
   checkinDate?: string;
   fulfillment: Fulfillment;
@@ -145,4 +159,7 @@ export interface CreateReservationPayload {
   };
   items: ReservationItem[];
   notes: string;
+  initialStatus?: ReservationStatus;
+  staffId?: string;
+  sendEmail?: boolean;
 }

@@ -2,7 +2,12 @@
 
 import { useState } from 'react';
 import type { UserInfo, BereaRole, Reservation, PublicReservationLookup } from './types';
-import { lookupReservationPublic, verifyUserSignIn } from './api';
+import {
+  lookupReservationPublic,
+  verifyUserSignIn,
+  formatDateTimeFull,
+  OAP_SHORT_NAME,
+} from './api';
 import {
   C, Btn, Field, TextInput, SelectInput, Card, StatusBadge, Modal, AlertBanner,
 } from '@/components/rentals/ui';
@@ -75,8 +80,11 @@ export function ReservationLookupModal({
             <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
               {[
                 ['Submitted Date', result.submittedAt],
-                ['Pickup / Start Date', result.pickupDate],
-                ['Return / Due Date', result.returnDate],
+                [
+                  result.fulfillment === 'Delivery' ? 'Delivery Date & Time' : 'Pickup Date & Time',
+                  formatDateTimeFull(result.pickupDate, result.pickupTime),
+                ],
+                ['Return / Due Date & Time', formatDateTimeFull(result.returnDate, result.returnTime)],
                 ...(result.checkoutDate ? [['Checked Out Date', result.checkoutDate]] : []),
                 ...(result.checkinDate ? [['Checked In Date', result.checkinDate]] : []),
                 ['Fulfillment Method', result.fulfillment === 'Delivery' ? 'Campus Delivery (Location Protected)' : 'Base Camp Pickup'],
@@ -167,7 +175,7 @@ export function SignInGate({
     <div>
       <div style={{ textAlign: 'center', marginBottom: 32 }}>
         <h1 style={{ fontSize: 32, fontWeight: 700, color: C.tp, margin: 0, letterSpacing: '-0.02em' }}>
-          Berea Outdoor Adventure
+          Berea {OAP_SHORT_NAME}
         </h1>
         <p style={{ fontSize: 15, color: C.ts, marginTop: 8 }}>
           Sign in with your Berea College credentials to reserve equipment.
@@ -206,7 +214,7 @@ export function SignInGate({
 
             <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 10 }}>
               <Btn variant="primary" fullWidth onClick={handleSubmit} disabled={verifying}>
-                {verifying ? 'Verifying credentials…' : 'Continue to Outdoor Adventure'}
+                {verifying ? 'Verifying credentials…' : `Continue to ${OAP_SHORT_NAME}`}
               </Btn>
               <Btn variant="secondary" fullWidth onClick={() => setShowLookup(true)} disabled={verifying}>
                 Look up reservation status by #

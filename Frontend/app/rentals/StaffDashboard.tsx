@@ -1,34 +1,47 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useMemo } from 'react';
 import type {
   UserInfo,
+  BereaRole,
   GearItem,
   GearCondition,
   Reservation,
   ReservationStatus,
+  ReservationItem,
+  Fulfillment,
 } from './types';
 import { roleLabel } from './types';
 import {
   todayISO,
+  addDays,
+  getNextReservationId,
+  createReservation,
   updateReservationStatus,
   checkInReservation,
   updateReservationNotes,
   markGearReadyInDb,
+  formatDateTimeShort,
+  formatDateTimeFull,
+  sendEmailViaBackend,
+  buildMailtoHref,
+  buildDenialEmailDraft,
+  buildStudentContactEmailDraft,
+  OAP_SHORT_NAME,
+  OAP_CONTACT_EMAIL,
+  BASE_CAMP_HOURS_LABEL,
+  DEFAULT_PICKUP_TIME,
+  DEFAULT_RETURN_TIME,
 } from './api';
 import {
   C, Btn, IconBtn, SearchField, StatusBadge, EmptyState, Modal,
-  Textarea, Field, AlertBanner, Card, EyeIcon, EditIcon,
+  Textarea, Field, TextInput, SelectInput, DateInput, TimeInput,
+  AlertBanner, Card, Pagination, EyeIcon, EditIcon, MailIcon, PlusIcon, XIcon,
 } from '@/components/rentals/ui';
 
-// ── Helpers ──────────────────────────────────────────────────────────────────
-function formatDate(d?: string) {
-  if (!d) return '—';
-  const dt = new Date(`${d}T00:00:00`);
-  if (isNaN(dt.getTime())) return d;
-  return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-}
+const RESERVATIONS_PAGE_SIZE = 10;
 
+// ── Helpers ──────────────────────────────────────────────────────────────────
 function summarizeFulfillment(
   items: { fulfillment: 'Pickup' | 'Delivery'; deliveryLocation?: string }[]
 ): string {
@@ -41,16 +54,606 @@ function summarizeFulfillment(
   return hasPickup ? `Base Camp & ${locText}` : locText;
 }
 
+// ── Email Student modal (SMTP + pre-filled mailto fallback) ──────────────────
+function EmailStudentModal({
+  initialTo,
+  recipientName,
+  initialSubject,
+  initialBody,
+  notice,
+  onClose,
+  showToast,
+}: {
+  initialTo: string;
+  recipientName: string;
+  initialSubject: string;
+  initialBody: string;
+  notice?: string | null;
+  onClose: () => void;
+  showToast: (msg: string) => void;
+}) {
+  const [subject, setSubject] = useState(initialSubject);
+  const [body, setBody] = useState(initialBody);
+  const [sending, setSending] = useState(false);
+  const [statusMsg, setStatusMsg] = useState<{ variant: 'info' | 'warning' | 'success'; text: string } | null>(
+    notice ? { variant: 'warning', text: notice } : null
+  );
+
+  const handleSendViaBackend = async () => {
+    if (!subject.trim() || !body.trim()) return;
+    setSending(true);
+    setStatusMsg(null);
+    try {
+      const result = await sendEmailViaBackend({
+        to: initialTo,
+        subject: subject.trim(),
+        text: body.trim(),
+        replyTo: OAP_CONTACT_EMAIL,
+      });
+      if (result.sent) {
+        showToast(`Email sent to ${initialTo}.`);
+        onClose();
+      } else if (!result.configured) {
+        setStatusMsg({
+          variant: 'warning',
+          text: 'Server SMTP is not configured yet. Click "Open in Email Client" below to send this pre-filled message right now.',
+        });
+      } else {
+        setStatusMsg({
+          variant: 'warning',
+          text: `${result.error || 'Could not send via server.'} You can still use "Open in Email Client" below.`,
+        });
+      }
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const handleOpenMailClient = () => {
+    window.location.href = buildMailtoHref({
+      to: initialTo,
+      subject: subject.trim(),
+      body: body.trim(),
+    });
+    showToast(`Opened pre-filled email draft to ${initialTo}.`);
+  };
+
+  return (
+    <Modal
+      title={`Email ${recipientName}`}
+      onClose={() => !sending && onClose()}
+      footer={
+        <>
+          <Btn variant="secondary" onClick={handleOpenMailClient} disabled={sending}>
+            Open in Email Client
+          </Btn>
+          <Btn variant="primary" onClick={handleSendViaBackend} disabled={sending || !subject.trim() || !body.trim()}>
+            <MailIcon size={14} /> {sending ? 'Sending…' : 'Send Email'}
+          </Btn>
+          <Btn variant="ghost" onClick={onClose} disabled={sending}>Close</Btn>
+        </>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {statusMsg && (
+          <AlertBanner
+            variant={statusMsg.variant}
+            title={statusMsg.variant === 'warning' ? 'Email client fallback available' : 'Email status'}
+            body={statusMsg.text}
+          />
+        )}
+
+        <div style={{ fontSize: 13, color: C.ts, backgroundColor: C.sand, padding: '10px 12px', borderRadius: 8 }}>
+          <div><strong>To:</strong> {recipientName} &lt;{initialTo}&gt;</div>
+          <div style={{ marginTop: 2 }}><strong>Reply-To:</strong> {OAP_CONTACT_EMAIL}</div>
+        </div>
+
+        <Field label="Subject">
+          <TextInput value={subject} onChange={setSubject} placeholder="Email subject…" />
+        </Field>
+
+        <Field label="Message">
+          <Textarea value={body} onChange={setBody} placeholder="Write your message to the renter…" />
+        </Field>
+      </div>
+    </Modal>
+  );
+}
+
+// ── Deny Confirmation modal ──────────────────────────────────────────────────
+function DenyReservationModal({
+  res,
+  busy,
+  onClose,
+  onConfirm,
+}: {
+  res: Reservation;
+  busy: boolean;
+  onClose: () => void;
+  onConfirm: (reason: string, sendEmail: boolean) => void;
+}) {
+  const [reason, setReason] = useState('');
+  const [sendEmail, setSendEmail] = useState(true);
+
+  return (
+    <Modal
+      title={`Confirm Deny Reservation #${res.id}`}
+      onClose={() => !busy && onClose()}
+      footer={
+        <>
+          <Btn variant="ghost" onClick={onClose} disabled={busy}>Cancel</Btn>
+          <Btn variant="destructive" onClick={() => onConfirm(reason, sendEmail)} disabled={busy}>
+            {busy ? 'Denying…' : 'Confirm Deny'}
+          </Btn>
+        </>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+        <AlertBanner
+          variant="warning"
+          title={`Deny ${res.user.name}'s reservation?`}
+          body={`Reserved units (${res.items.map(i => `${i.itemName} ×${i.quantity}`).join(', ')}) will immediately return to available inventory.`}
+        />
+
+        <Field
+          label="Reason / message to student (recommended)"
+          helper="Included in the notification email and visible on the student's reservation history."
+        >
+          <Textarea
+            value={reason}
+            onChange={setReason}
+            placeholder="e.g. Requested tents are reserved for an OAP group trip on those dates. Please pick alternate dates or email outdooradventures@berea.edu."
+          />
+        </Field>
+
+        <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', fontSize: 13.5, color: C.tp, fontWeight: 500 }}>
+          <input
+            type="checkbox"
+            checked={sendEmail}
+            onChange={e => setSendEmail(e.target.checked)}
+            style={{ width: 16, height: 16, accentColor: C.pine, cursor: 'pointer' }}
+          />
+          Send denial message to student ({res.user.email})
+        </label>
+      </div>
+    </Modal>
+  );
+}
+
+// ── Manual Reservation modal (OAP Staff walk-in / phone entry) ───────────────
+function ManualReservationModal({
+  gearItems,
+  existingReservations,
+  staffUser,
+  onClose,
+  onCreated,
+  showToast,
+}: {
+  gearItems: GearItem[];
+  existingReservations: Reservation[];
+  staffUser: UserInfo;
+  onClose: () => void;
+  onCreated: (created: Reservation) => void;
+  showToast: (msg: string) => void;
+}) {
+  const defaultPickup = todayISO();
+  const [bNumber, setBNumber] = useState('');
+  const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [userType, setUserType] = useState<BereaRole>('student');
+  const [initialStatus, setInitialStatus] = useState<ReservationStatus>('Approved');
+  const [dateNeeded, setDateNeeded] = useState(defaultPickup);
+  const [pickupTime, setPickupTime] = useState(DEFAULT_PICKUP_TIME);
+  const [returnDate, setReturnDate] = useState(addDays(defaultPickup, 14));
+  const [returnTime, setReturnTime] = useState(DEFAULT_RETURN_TIME);
+  const [fulfillment, setFulfillment] = useState<Fulfillment>('Pickup');
+  const [deliveryLocation, setDeliveryLocation] = useState('');
+  const [notes, setNotes] = useState('');
+  const [sendEmail, setSendEmail] = useState(true);
+
+  const [selectedItemId, setSelectedItemId] = useState('');
+  const [itemQty, setItemQty] = useState('1');
+  const [draftItems, setDraftItems] = useState<ReservationItem[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Quick-fill from known renters seen in reservations
+  const knownRenters = useMemo(() => {
+    const map = new Map<string, Reservation['user']>();
+    existingReservations.forEach(r => {
+      if (r.user?.bNumber && !map.has(r.user.bNumber)) {
+        map.set(r.user.bNumber, r.user);
+      }
+    });
+    return Array.from(map.values());
+  }, [existingReservations]);
+
+  const draftedQtyByItem = useMemo(() => {
+    return draftItems.reduce((acc, i) => {
+      acc[i.itemId] = (acc[i.itemId] ?? 0) + i.quantity;
+      return acc;
+    }, {} as Record<string, number>);
+  }, [draftItems]);
+
+  const selectedGear = gearItems.find(g => g.id === selectedItemId) ?? null;
+  const remainingForSelected = selectedGear
+    ? Math.max(0, selectedGear.availableQuantity - (draftedQtyByItem[selectedGear.id] ?? 0))
+    : 0;
+
+  const maxReturnDate = dateNeeded ? addDays(dateNeeded, 14) : undefined;
+
+  const handlePickupDateChange = (val: string) => {
+    setDateNeeded(val);
+    if (val) setReturnDate(addDays(val, 14));
+  };
+
+  const handleAddDraftItem = () => {
+    setError(null);
+    if (!selectedGear) {
+      setError('Select a gear item to add.');
+      return;
+    }
+    const qty = parseInt(itemQty, 10) || 1;
+    if (qty <= 0 || qty > remainingForSelected) {
+      setError(`Only ${remainingForSelected} unit(s) of ${selectedGear.name} available.`);
+      return;
+    }
+    if (!dateNeeded || !returnDate) {
+      setError('Pickup and return dates are required.');
+      return;
+    }
+    if (returnDate < dateNeeded || (returnDate === dateNeeded && returnTime <= pickupTime)) {
+      setError('Return date/time must be after pickup date/time.');
+      return;
+    }
+    if (maxReturnDate && returnDate > maxReturnDate) {
+      setError('Maximum rental period is 2 weeks (14 days).');
+      return;
+    }
+
+    setDraftItems(prev => {
+      const idx = prev.findIndex(p => p.itemId === selectedGear.id);
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = { ...copy[idx], quantity: copy[idx].quantity + qty };
+        return copy;
+      }
+      return [
+        ...prev,
+        {
+          itemId: selectedGear.id,
+          itemName: selectedGear.name,
+          isSet: selectedGear.isSet,
+          quantity: qty,
+          dateNeeded,
+          pickupTime,
+          returnDate,
+          returnTime,
+          fulfillment,
+          deliveryLocation: fulfillment === 'Delivery' ? deliveryLocation.trim() || undefined : undefined,
+        },
+      ];
+    });
+    setSelectedItemId('');
+    setItemQty('1');
+  };
+
+  const handleSubmit = async () => {
+    setError(null);
+    const cleanB = bNumber.trim().toUpperCase();
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanName = fullName.trim();
+
+    if (!/^B\d{8}$/.test(cleanB)) {
+      setError('B# must be B followed by 8 digits (e.g. B01234567).');
+      return;
+    }
+    if (!cleanName) {
+      setError('Renter full name is required.');
+      return;
+    }
+    if (!cleanEmail.endsWith('@berea.edu') || cleanEmail.length <= '@berea.edu'.length) {
+      setError('Enter a valid @berea.edu email address.');
+      return;
+    }
+    if (fulfillment === 'Delivery' && !deliveryLocation.trim()) {
+      setError('Campus delivery location is required for delivery.');
+      return;
+    }
+    if (returnDate < dateNeeded || (returnDate === dateNeeded && returnTime <= pickupTime)) {
+      setError('Return date/time must be after pickup date/time.');
+      return;
+    }
+    if (maxReturnDate && returnDate > maxReturnDate) {
+      setError('Maximum rental period is 2 weeks (14 days).');
+      return;
+    }
+
+    // If staff selected an item in the dropdown but forgot to click "+ Add Item", include it automatically!
+    let finalItems = [...draftItems];
+    if (selectedGear && remainingForSelected > 0) {
+      const qty = Math.min(Math.max(1, parseInt(itemQty, 10) || 1), remainingForSelected);
+      finalItems.push({
+        itemId: selectedGear.id,
+        itemName: selectedGear.name,
+        isSet: selectedGear.isSet,
+        quantity: qty,
+        dateNeeded,
+        pickupTime,
+        returnDate,
+        returnTime,
+        fulfillment,
+        deliveryLocation: fulfillment === 'Delivery' ? deliveryLocation.trim() : undefined,
+      });
+    }
+
+    if (finalItems.length === 0) {
+      setError('Add at least one gear item to the reservation.');
+      return;
+    }
+
+    // Sync schedule & fulfillment fields onto all items
+    finalItems = finalItems.map(item => ({
+      ...item,
+      dateNeeded,
+      pickupTime,
+      returnDate,
+      returnTime,
+      fulfillment,
+      deliveryLocation: fulfillment === 'Delivery' ? deliveryLocation.trim() : undefined,
+    }));
+
+    setSubmitting(true);
+    try {
+      const fallbackId = getNextReservationId(existingReservations);
+      const created = await createReservation(
+        {
+          user: {
+            userId: `U-${cleanB.slice(1)}`,
+            name: cleanName,
+            bNumber: cleanB,
+            email: cleanEmail,
+            userType,
+          },
+          items: finalItems,
+          notes: notes.trim(),
+          initialStatus,
+          staffId: staffUser.bNumber,
+          sendEmail,
+        },
+        fallbackId
+      );
+      onCreated(created);
+      showToast(`Manual reservation #${created.id} created (${created.status}) for ${cleanName}.`);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not create manual reservation.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      title="Create Manual Reservation (OAP Staff)"
+      onClose={() => !submitting && onClose()}
+      footer={
+        <>
+          <Btn variant="ghost" onClick={onClose} disabled={submitting}>Cancel</Btn>
+          <Btn variant="primary" onClick={handleSubmit} disabled={submitting}>
+            {submitting ? 'Creating…' : 'Create Reservation'}
+          </Btn>
+        </>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <AlertBanner
+          variant="info"
+          title="Walk-in / Manual Reservation"
+          body={`Create a reservation on behalf of a student, faculty, or staff member. Inventory decrements immediately. Default return: 2 weeks (14 days max). Hours: ${BASE_CAMP_HOURS_LABEL}.`}
+        />
+
+        {knownRenters.length > 0 && (
+          <Field label="Quick-fill existing renter (optional)">
+            <SelectInput
+              value=""
+              onChange={b => {
+                const match = knownRenters.find(u => u.bNumber === b);
+                if (match) {
+                  setBNumber(match.bNumber);
+                  setFullName(match.name);
+                  setEmail(match.email);
+                  setUserType(match.userType === 'oap' ? 'staff' : match.userType);
+                }
+              }}
+              placeholder="Choose a previous renter to auto-fill…"
+              options={knownRenters.map(u => ({
+                label: `${u.name} (${u.bNumber} · ${roleLabel(u.userType)})`,
+                value: u.bNumber,
+              }))}
+            />
+          </Field>
+        )}
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <Field label="Renter B# *">
+            <TextInput value={bNumber} onChange={setBNumber} placeholder="B01234567" />
+          </Field>
+          <Field label="Role *">
+            <SelectInput
+              value={userType}
+              onChange={v => setUserType(v as BereaRole)}
+              options={[
+                { label: 'Student', value: 'student' },
+                { label: 'Faculty', value: 'faculty' },
+                { label: 'Staff', value: 'staff' },
+              ]}
+            />
+          </Field>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <Field label="Full Name *">
+            <TextInput value={fullName} onChange={setFullName} placeholder="Renter full name" />
+          </Field>
+          <Field label="Berea Email *">
+            <TextInput value={email} onChange={setEmail} placeholder="renter@berea.edu" type="email" />
+          </Field>
+        </div>
+
+        <div style={{ borderTop: `1px solid ${C.border}` }} />
+
+        {/* Gear items selector */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, color: C.tp }}>Select Equipment *</div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+            <div style={{ flex: '1 1 240px' }}>
+              <Field label="Gear / Set">
+                <SelectInput
+                  value={selectedItemId}
+                  onChange={v => {
+                    setSelectedItemId(v);
+                    setItemQty('1');
+                  }}
+                  placeholder="Choose item…"
+                  options={gearItems.map(g => {
+                    const rem = Math.max(0, g.availableQuantity - (draftedQtyByItem[g.id] ?? 0));
+                    return {
+                      label: `${g.name} (${rem} available)`,
+                      value: g.id,
+                    };
+                  })}
+                />
+              </Field>
+            </div>
+            <div style={{ width: 84 }}>
+              <Field label="Qty">
+                <SelectInput
+                  value={itemQty}
+                  onChange={setItemQty}
+                  options={Array.from({ length: Math.max(1, Math.min(remainingForSelected || 1, 10)) }, (_, i) => ({
+                    label: String(i + 1),
+                    value: String(i + 1),
+                  }))}
+                />
+              </Field>
+            </div>
+            <Btn variant="secondary" onClick={handleAddDraftItem} disabled={!selectedGear || remainingForSelected === 0}>
+              <PlusIcon size={14} /> Add
+            </Btn>
+          </div>
+
+          {draftItems.length > 0 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {draftItems.map((it, idx) => (
+                <div key={`${it.itemId}-${idx}`} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 12px', backgroundColor: C.sand, borderRadius: 8, fontSize: 13 }}>
+                  <span style={{ color: C.tp, fontWeight: 500 }}>
+                    {it.itemName} <strong>× {it.quantity}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setDraftItems(prev => prev.filter((_, i) => i !== idx))}
+                    style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#A33B2A', display: 'flex', padding: 2 }}
+                  >
+                    <XIcon size={14} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div style={{ borderTop: `1px solid ${C.border}` }} />
+
+        {/* Dates & Times */}
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <Field label={fulfillment === 'Delivery' ? 'Delivery Date *' : 'Pickup Date *'} helper="Same-day pickup allowed">
+            <DateInput value={dateNeeded} onChange={handlePickupDateChange} min={todayISO()} />
+          </Field>
+          <Field label={fulfillment === 'Delivery' ? 'Delivery Time *' : 'Pickup Time *'}>
+            <TimeInput value={pickupTime} onChange={setPickupTime} />
+          </Field>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <Field label="Return Date *" helper="2 weeks (14 days) default">
+            <DateInput value={returnDate} onChange={setReturnDate} min={dateNeeded || todayISO()} max={maxReturnDate} />
+          </Field>
+          <Field label="Return Time *">
+            <TimeInput value={returnTime} onChange={setReturnTime} />
+          </Field>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <Field label="Fulfillment">
+            <SelectInput
+              value={fulfillment}
+              onChange={v => setFulfillment(v as Fulfillment)}
+              options={[
+                { label: 'Base Camp Pickup', value: 'Pickup' },
+                { label: 'Campus Delivery', value: 'Delivery' },
+              ]}
+            />
+          </Field>
+          <Field label="Initial Ticket Status">
+            <SelectInput
+              value={initialStatus}
+              onChange={v => setInitialStatus(v as ReservationStatus)}
+              options={[
+                { label: 'Approved (Ready for pickup)', value: 'Approved' },
+                { label: 'Checked Out (Walk-in handed over)', value: 'Checked Out' },
+                { label: 'Pending (Needs review)', value: 'Pending' },
+              ]}
+            />
+          </Field>
+        </div>
+
+        {fulfillment === 'Delivery' && (
+          <Field label="Campus Delivery Location *">
+            <TextInput
+              value={deliveryLocation}
+              onChange={setDeliveryLocation}
+              placeholder="Building and room number (e.g. Science Building 204)"
+            />
+          </Field>
+        )}
+
+        <Field label="Notes (optional)">
+          <Textarea value={notes} onChange={setNotes} placeholder="Walk-in checkout details, special instructions…" />
+        </Field>
+
+        <label style={{ display: 'flex', alignItems: 'center', gap: 10, cursor: 'pointer', fontSize: 13, color: C.tp }}>
+          <input
+            type="checkbox"
+            checked={sendEmail}
+            onChange={e => setSendEmail(e.target.checked)}
+            style={{ width: 16, height: 16, accentColor: C.pine, cursor: 'pointer' }}
+          />
+          Send confirmation email to renter (when SMTP is configured)
+        </label>
+
+        {error && (
+          <div role="alert" style={{ padding: '10px 12px', borderRadius: 8, backgroundColor: '#F8E7E3', color: '#A33B2A', fontSize: 13 }}>
+            {error}
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 // ── Reservation detail / edit modal ──────────────────────────────────────────
 function ReservationModal({
   res,
   onClose,
   onSave,
+  onOpenEmail,
   editMode,
 }: {
   res: Reservation;
   onClose: () => void;
   onSave: (updated: Reservation) => void;
+  onOpenEmail: (res: Reservation) => void;
   editMode: boolean;
 }) {
   const [conditionNotes, setConditionNotes] = useState(res.conditionNotes);
@@ -70,6 +673,9 @@ function ReservationModal({
       onClose={onClose}
       footer={
         <>
+          <Btn variant="secondary" onClick={() => onOpenEmail(res)}>
+            <MailIcon size={14} /> Email Student
+          </Btn>
           {editMode && <Btn variant="primary" onClick={save}>Save changes</Btn>}
           <Btn variant={editMode ? 'ghost' : 'secondary'} onClick={onClose}>Close</Btn>
         </>
@@ -108,15 +714,17 @@ function ReservationModal({
             Reserved Gear / Sets
           </div>
           {res.items.map((item, i) => (
-            <div key={i} style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, padding: '6px 0', borderBottom: i < res.items.length - 1 ? `1px solid ${C.border}` : 'none', gap: 8 }}>
+            <div key={i} style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', fontSize: 13, padding: '8px 0', borderBottom: i < res.items.length - 1 ? `1px solid ${C.border}` : 'none', gap: 8 }}>
               <div>
                 <span style={{ color: C.tp, fontWeight: 600 }}>{item.itemName}</span>
                 <span style={{ color: C.td, fontSize: 11, marginLeft: 6 }}>({item.itemId})</span>
+                <span style={{ fontWeight: 600, color: C.tp, marginLeft: 8 }}>× {item.quantity}</span>
               </div>
               <div style={{ textAlign: 'right', color: C.ts }}>
-                <span style={{ fontWeight: 600, color: C.tp }}>× {item.quantity}</span>
-                <span style={{ marginLeft: 10 }}>{formatDate(item.dateNeeded)} → {formatDate(item.returnDate)}</span>
-                <span style={{ marginLeft: 10, fontSize: 11, backgroundColor: C.sage, padding: '2px 8px', borderRadius: 999 }}>
+                <div>
+                  {formatDateTimeFull(item.dateNeeded, item.pickupTime)} → {formatDateTimeFull(item.returnDate, item.returnTime)}
+                </div>
+                <span style={{ display: 'inline-block', marginTop: 4, fontSize: 11, backgroundColor: C.sage, padding: '2px 8px', borderRadius: 999 }}>
                   {item.fulfillment}{item.deliveryLocation ? `: ${item.deliveryLocation}` : ''}
                 </span>
               </div>
@@ -135,7 +743,14 @@ function ReservationModal({
             Ticket Status
           </div>
           {res.status === 'Denied' ? (
-            <StatusBadge status="Denied" />
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <div><StatusBadge status="Denied" /></div>
+              {res.denialReason && (
+                <div style={{ fontSize: 13, color: '#A33B2A', backgroundColor: '#F8E7E3', padding: '8px 12px', borderRadius: 8 }}>
+                  <strong>Denial reason:</strong> {res.denialReason}
+                </div>
+              )}
+            </div>
           ) : (
             <div style={{ display: 'flex', alignItems: 'center', gap: 0 }}>
               {timeline.map((s, i) => {
@@ -259,7 +874,7 @@ function CheckInModal({
         <AlertBanner
           variant="info"
           title="Inspect returned equipment"
-          body={`Returning: ${res.items.map(i => `${i.itemName} ×${i.quantity}`).join(', ')}. Items marked Damaged or Needs Cleaning are held out of available stock until cleared by OAP staff.`}
+          body={`Returning: ${res.items.map(i => `${i.itemName} ×${i.quantity}`).join(', ')}. Items marked Damaged or Needs Cleaning remain decremented from available stock until cleared by OAP staff.`}
         />
         <div>
           <div style={{ fontSize: 13, fontWeight: 500, color: C.tp, marginBottom: 10 }}>Item condition *</div>
@@ -276,7 +891,7 @@ function CheckInModal({
                 />
                 {opt}
                 {opt === 'Damaged' && (
-                  <span style={{ fontSize: 12, color: '#A33B2A' }}>(Holds units from availability for repair)</span>
+                  <span style={{ fontSize: 12, color: '#A33B2A' }}>(Holds units from inventory for repair)</span>
                 )}
               </label>
             ))}
@@ -370,6 +985,7 @@ interface Props {
   setGearItems: (items: GearItem[]) => void;
   reservations: Reservation[];
   setReservations: (r: Reservation[]) => void;
+  refreshRentalData: () => Promise<void>;
   showToast: (msg: string) => void;
 }
 
@@ -379,15 +995,38 @@ export function StaffDashboard({
   setGearItems,
   reservations,
   setReservations,
+  refreshRentalData,
   showToast,
 }: Props) {
   const [activeTab, setActiveTab] = useState<TabFilter>('Pending');
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
   const [viewRes, setViewRes] = useState<Reservation | null>(null);
   const [editMode, setEditMode] = useState(false);
   const [checkInRes, setCheckInRes] = useState<Reservation | null>(null);
+  const [denyTarget, setDenyTarget] = useState<Reservation | null>(null);
+  const [denying, setDenying] = useState(false);
+  const [showManualModal, setShowManualModal] = useState(false);
+  const [emailModal, setEmailModal] = useState<{
+    to: string;
+    recipientName: string;
+    subject: string;
+    body: string;
+    notice?: string | null;
+  } | null>(null);
 
   const flaggedGear = gearItems.filter(g => g.maintenanceCount > 0 || g.needsCleaning || g.condition === 'Damaged');
+
+  const openEmailForReservation = (res: Reservation) => {
+    const draft = buildStudentContactEmailDraft(res);
+    setEmailModal({
+      to: draft.to,
+      recipientName: res.user.name,
+      subject: draft.subject,
+      body: draft.text,
+      notice: null,
+    });
+  };
 
   const handleMarkGearReady = async (gear: GearItem) => {
     try {
@@ -405,6 +1044,7 @@ export function StaffDashboard({
             : item
         )
       );
+      refreshRentalData().catch(() => undefined);
       showToast(`${gear.name} marked cleaned/repaired and restored to available stock.`);
     } catch {
       showToast(`Failed to update ${gear.name}.`);
@@ -433,6 +1073,7 @@ export function StaffDashboard({
             : r
         )
       );
+      refreshRentalData().catch(() => undefined);
       showToast(`Reservation ${updated.id} saved.`);
     } catch {
       showToast(`Failed to save reservation ${updated.id}.`);
@@ -448,21 +1089,6 @@ export function StaffDashboard({
         staffUser.fullName
       );
 
-      // Subtract inventory on Check Out
-      if (status === 'Checked Out') {
-        const qtyByItem: Record<string, number> = {};
-        resObj.items.forEach(i => {
-          qtyByItem[i.itemId] = (qtyByItem[i.itemId] ?? 0) + i.quantity;
-        });
-        setGearItems(
-          gearItems.map(g =>
-            qtyByItem[g.id]
-              ? { ...g, availableQuantity: Math.max(0, g.availableQuantity - qtyByItem[g.id]) }
-              : g
-          )
-        );
-      }
-
       setReservations(
         reservations.map(r =>
           r.id === resObj.id
@@ -476,9 +1102,80 @@ export function StaffDashboard({
             : r
         )
       );
+      refreshRentalData().catch(() => undefined);
       showToast(`Reservation ${resObj.id} marked as ${status}.`);
     } catch {
       showToast(`Failed to update status for ${resObj.id}.`);
+    }
+  };
+
+  const handleConfirmDeny = async (reason: string, sendEmail: boolean) => {
+    if (!denyTarget) return;
+    setDenying(true);
+    const target = denyTarget;
+    try {
+      const result = await updateReservationStatus(
+        target.id,
+        'Denied',
+        staffUser.bNumber,
+        staffUser.fullName,
+        { denialReason: reason.trim(), sendEmail }
+      );
+
+      // Restore held inventory immediately when denying an open reservation
+      if (target.status === 'Pending' || target.status === 'Approved' || target.status === 'Checked Out') {
+        const qtyByItem: Record<string, number> = {};
+        target.items.forEach(i => {
+          qtyByItem[i.itemId] = (qtyByItem[i.itemId] ?? 0) + i.quantity;
+        });
+        setGearItems(
+          gearItems.map(g =>
+            qtyByItem[g.id]
+              ? { ...g, availableQuantity: Math.min(g.totalQuantity, g.availableQuantity + qtyByItem[g.id]) }
+              : g
+          )
+        );
+      }
+
+      setReservations(
+        reservations.map(r =>
+          r.id === target.id
+            ? {
+                ...r,
+                status: 'Denied',
+                staffId: staffUser.bNumber,
+                denialReason: reason.trim() || r.denialReason,
+                editHistory: [...(r.editHistory || []), result.historyEntry],
+              }
+            : r
+        )
+      );
+      setDenyTarget(null);
+      refreshRentalData().catch(() => undefined);
+
+      if (sendEmail) {
+        if (result.emailResult?.sent) {
+          showToast(`Reservation ${target.id} denied and notification emailed to ${target.user.email}.`);
+        } else {
+          // Open pre-filled Email Student modal so staff can send via mail client with 1 click
+          const draft = buildDenialEmailDraft(target, reason);
+          setEmailModal({
+            to: draft.to,
+            recipientName: target.user.name,
+            subject: draft.subject,
+            body: draft.text,
+            notice:
+              'Reservation has been denied. Server SMTP is not configured to auto-send — click "Open in Email Client" below to send the denial notice to the student.',
+          });
+          showToast(`Reservation ${target.id} denied. Ready to email ${target.user.email}.`);
+        }
+      } else {
+        showToast(`Reservation ${target.id} denied and inventory restored.`);
+      }
+    } catch {
+      showToast(`Failed to deny reservation ${target.id}.`);
+    } finally {
+      setDenying(false);
     }
   };
 
@@ -513,7 +1210,7 @@ export function StaffDashboard({
               ...g,
               condition: condition === 'Damaged' ? 'Damaged' : g.condition,
               needsCleaning: g.needsCleaning || needsCleaning,
-              maintenanceCount: g.maintenanceCount + returnedQty,
+              maintenanceCount: Math.min(g.totalQuantity, g.maintenanceCount + returnedQty),
             };
           }
           return {
@@ -540,14 +1237,34 @@ export function StaffDashboard({
         )
       );
       setCheckInRes(null);
+      refreshRentalData().catch(() => undefined);
       showToast(
         holdFromStock
-          ? `Reservation ${resObj.id} checked in and added to OAP cleaning/repair queue.`
+          ? `Reservation ${resObj.id} checked in and held in OAP cleaning/repair queue.`
           : `Reservation ${resObj.id} checked in and returned to available stock.`
       );
     } catch {
       showToast(`Failed to check in reservation ${resObj.id}.`);
     }
+  };
+
+  const handleManualReservationCreated = (created: Reservation) => {
+    // Immediately decrement gearItems in UI
+    const qtyByItem: Record<string, number> = {};
+    created.items.forEach(i => {
+      qtyByItem[i.itemId] = (qtyByItem[i.itemId] ?? 0) + i.quantity;
+    });
+    setGearItems(
+      gearItems.map(g =>
+        qtyByItem[g.id]
+          ? { ...g, availableQuantity: Math.max(0, g.availableQuantity - qtyByItem[g.id]) }
+          : g
+      )
+    );
+    setReservations([created, ...reservations]);
+    setActiveTab(created.status);
+    setPage(1);
+    refreshRentalData().catch(() => undefined);
   };
 
   // Counts for tabs
@@ -558,17 +1275,27 @@ export function StaffDashboard({
   }, {} as Record<string, number>);
 
   // Filtered rows
-  const filtered = reservations.filter(r => {
-    const matchTab = activeTab === 'All' || r.status === activeTab;
+  const filtered = useMemo(() => {
     const q = search.toLowerCase();
-    const matchSearch = !search || (
-      r.user.name.toLowerCase().includes(q) ||
-      r.user.bNumber.toLowerCase().includes(q) ||
-      r.id.toLowerCase().includes(q) ||
-      r.items.some(i => i.itemName.toLowerCase().includes(q))
-    );
-    return matchTab && matchSearch;
-  });
+    return reservations.filter(r => {
+      const matchTab = activeTab === 'All' || r.status === activeTab;
+      const matchSearch = !search || (
+        r.user.name.toLowerCase().includes(q) ||
+        r.user.bNumber.toLowerCase().includes(q) ||
+        r.user.email.toLowerCase().includes(q) ||
+        r.id.toLowerCase().includes(q) ||
+        r.items.some(i => i.itemName.toLowerCase().includes(q))
+      );
+      return matchTab && matchSearch;
+    });
+  }, [reservations, activeTab, search]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / RESERVATIONS_PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const paginatedRows = filtered.slice(
+    (safePage - 1) * RESERVATIONS_PAGE_SIZE,
+    safePage * RESERVATIONS_PAGE_SIZE
+  );
 
   const itemSummary = (items: Reservation['items']) => {
     if (!items.length) return '—';
@@ -590,13 +1317,22 @@ export function StaffDashboard({
       <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', marginBottom: 24, gap: 16, flexWrap: 'wrap' }}>
         <div>
           <h2 style={{ fontSize: 24, fontWeight: 700, color: C.tp, margin: 0, letterSpacing: '-0.01em' }}>
-            Manage Reservations (OAP Admin)
+            OAP Reservations — {OAP_SHORT_NAME}
           </h2>
           <p style={{ fontSize: 13, color: C.ts, margin: '4px 0 0' }}>
-            Signed in as OAP Staff: <strong>{staffUser.fullName}</strong>
+            Signed in as OAP Staff: <strong>{staffUser.fullName}</strong> · Base Camp hours: {BASE_CAMP_HOURS_LABEL}
           </p>
         </div>
-        <SearchField value={search} onChange={setSearch} placeholder="Search by name, B#, Item, Res ID…" />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <SearchField
+            value={search}
+            onChange={v => { setSearch(v); setPage(1); }}
+            placeholder="Search by name, B#, email, Item, Res ID…"
+          />
+          <Btn variant="primary" onClick={() => setShowManualModal(true)}>
+            <PlusIcon size={15} /> Manual Reservation
+          </Btn>
+        </div>
       </div>
 
       {/* OAP Cleaning & Damage Maintenance Queue */}
@@ -624,10 +1360,10 @@ export function StaffDashboard({
                 <div style={{ fontSize: 13 }}>
                   <strong style={{ color: C.tp }}>{g.name}</strong> ({g.id}) —{' '}
                   <span style={{ color: '#A33B2A', fontWeight: 600 }}>
-                    {g.maintenanceCount} unit{g.maintenanceCount !== 1 ? 's' : ''} held
+                    {g.maintenanceCount} unit{g.maintenanceCount !== 1 ? 's' : ''} held out of inventory
                   </span>{' '}
                   <span style={{ color: C.ts }}>
-                    ({[g.condition === 'Damaged' ? 'Damaged' : null, g.needsCleaning ? 'Needs Cleaning' : null].filter(Boolean).join(' · ') || 'Inspection Hold'})
+                    ({[g.condition === 'Damaged' ? 'Damaged / Needs Repair' : null, g.needsCleaning ? 'Needs Cleaning' : null].filter(Boolean).join(' · ') || 'Inspection Hold'})
                   </span>
                 </div>
                 <Btn variant="primary" size="sm" onClick={() => handleMarkGearReady(g)}>
@@ -639,7 +1375,11 @@ export function StaffDashboard({
         </Card>
       )}
 
-      <StatusTabs active={activeTab} counts={counts} onChange={setActiveTab} />
+      <StatusTabs
+        active={activeTab}
+        counts={counts}
+        onChange={t => { setActiveTab(t); setPage(1); }}
+      />
 
       <Card style={{ marginTop: 20, overflow: 'hidden' }}>
         {filtered.length === 0 ? (
@@ -649,15 +1389,18 @@ export function StaffDashboard({
             <table style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead>
                 <tr style={{ backgroundColor: C.tableHd }}>
-                  {['Reservation #', 'User', 'Gear / Set(s)', 'Pickup → Due', 'Fulfillment', 'Status', 'Actions'].map((h, i) => (
+                  {['Reservation #', 'User', 'Gear / Set(s)', 'Pickup / Delivery → Due', 'Fulfillment', 'Status', 'Actions'].map((h, i) => (
                     <th key={h} style={{ padding: '10px 16px', textAlign: i === 6 ? 'right' : 'left', fontSize: 12, fontWeight: 600, color: C.ts, textTransform: 'uppercase', letterSpacing: '0.04em', borderBottom: `1px solid ${C.border}`, whiteSpace: 'nowrap' }}>{h}</th>
                   ))}
                 </tr>
               </thead>
               <tbody>
-                {filtered.map(r => {
-                  const pickup = r.items[0]?.dateNeeded;
-                  const due = r.items[0]?.returnDate;
+                {paginatedRows.map(r => {
+                  const firstItem = r.items[0];
+                  const pickup = firstItem?.dateNeeded;
+                  const pickupTime = firstItem?.pickupTime;
+                  const due = firstItem?.returnDate;
+                  const returnTime = firstItem?.returnTime;
                   const isOverdue = r.status === 'Checked Out' && due && due < today;
 
                   return (
@@ -668,7 +1411,7 @@ export function StaffDashboard({
                       onMouseLeave={e => (e.currentTarget.style.backgroundColor = 'transparent')}
                     >
                       <td style={{ padding: '14px 16px', fontSize: 13, fontWeight: 600, color: C.tp, whiteSpace: 'nowrap' }}>{r.id}</td>
-                      <td style={{ padding: '14px 16px', minWidth: 140 }}>
+                      <td style={{ padding: '14px 16px', minWidth: 150 }}>
                         <div style={{ fontSize: 14, fontWeight: 500, color: C.tp }}>{r.user.name}</div>
                         <div style={{ fontSize: 12, color: C.td, marginTop: 1 }}>
                           {r.user.bNumber} · {roleLabel(r.user.userType)}
@@ -677,8 +1420,9 @@ export function StaffDashboard({
                       <td style={{ padding: '14px 16px', fontSize: 13, color: C.ts, maxWidth: 200 }}>
                         <div style={{ lineHeight: 1.4 }}>{itemSummary(r.items)}</div>
                       </td>
-                      <td style={{ padding: '14px 16px', fontSize: 13, color: C.ts, whiteSpace: 'nowrap' }}>
-                        <div>{formatDate(pickup)} → {formatDate(due)}</div>
+                      <td style={{ padding: '14px 16px', fontSize: 12.5, color: C.ts, whiteSpace: 'nowrap' }}>
+                        <div>{formatDateTimeShort(pickup, pickupTime)}</div>
+                        <div style={{ color: C.td }}>→ {formatDateTimeShort(due, returnTime)}</div>
                         {isOverdue && (
                           <span style={{ fontSize: 11, color: '#A33B2A', fontWeight: 700 }}>OVERDUE</span>
                         )}
@@ -694,7 +1438,7 @@ export function StaffDashboard({
                           {r.status === 'Pending' && (
                             <>
                               <Btn variant="primary" size="sm" onClick={() => handleStatusChange(r, 'Approved')}>Approve</Btn>
-                              <Btn variant="destructive" size="sm" onClick={() => handleStatusChange(r, 'Denied')}>Deny</Btn>
+                              <Btn variant="destructive" size="sm" onClick={() => setDenyTarget(r)}>Deny</Btn>
                             </>
                           )}
                           {r.status === 'Approved' && (
@@ -703,6 +1447,7 @@ export function StaffDashboard({
                           {r.status === 'Checked Out' && (
                             <Btn variant="primary" size="sm" onClick={() => setCheckInRes(r)}>Check In</Btn>
                           )}
+                          <IconBtn onClick={() => openEmailForReservation(r)} title={`Email ${r.user.name}`}><MailIcon /></IconBtn>
                           <IconBtn onClick={() => openView(r, false)} title="View"><EyeIcon /></IconBtn>
                           <IconBtn onClick={() => openView(r, true)} title="Edit"><EditIcon /></IconBtn>
                         </div>
@@ -716,13 +1461,36 @@ export function StaffDashboard({
         )}
       </Card>
 
+      <Pagination
+        currentPage={safePage}
+        totalPages={totalPages}
+        totalItems={filtered.length}
+        pageSize={RESERVATIONS_PAGE_SIZE}
+        onPageChange={setPage}
+        itemLabel="reservations"
+      />
+
       {/* View/Edit modal */}
       {viewRes && (
         <ReservationModal
           res={viewRes}
           onClose={() => setViewRes(null)}
           onSave={handleSaveNotes}
+          onOpenEmail={r => {
+            setViewRes(null);
+            openEmailForReservation(r);
+          }}
           editMode={editMode}
+        />
+      )}
+
+      {/* Deny confirmation modal */}
+      {denyTarget && (
+        <DenyReservationModal
+          res={denyTarget}
+          busy={denying}
+          onClose={() => setDenyTarget(null)}
+          onConfirm={handleConfirmDeny}
         />
       )}
 
@@ -734,6 +1502,31 @@ export function StaffDashboard({
           onConfirm={(condition, needsCleaning, notes) =>
             handleCheckIn(checkInRes, condition, needsCleaning, notes)
           }
+        />
+      )}
+
+      {/* Email Student modal */}
+      {emailModal && (
+        <EmailStudentModal
+          initialTo={emailModal.to}
+          recipientName={emailModal.recipientName}
+          initialSubject={emailModal.subject}
+          initialBody={emailModal.body}
+          notice={emailModal.notice}
+          onClose={() => setEmailModal(null)}
+          showToast={showToast}
+        />
+      )}
+
+      {/* Manual Reservation modal */}
+      {showManualModal && (
+        <ManualReservationModal
+          gearItems={gearItems}
+          existingReservations={reservations}
+          staffUser={staffUser}
+          onClose={() => setShowManualModal(false)}
+          onCreated={handleManualReservationCreated}
+          showToast={showToast}
         />
       )}
     </div>

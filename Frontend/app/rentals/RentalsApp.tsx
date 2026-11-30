@@ -7,6 +7,10 @@ import { roleLabel } from './types';
 import {
   fetchGearItems,
   fetchReservations,
+  OAP_SHORT_NAME,
+  OAP_PROGRAM_NAME,
+  OAP_CONTACT_EMAIL,
+  BASE_CAMP_HOURS_LABEL,
 } from './api';
 import { SignInGate, ReservationLookupModal } from './SignInGate';
 import { StaffLogin } from './StaffLogin';
@@ -53,6 +57,15 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3000);
+  }, []);
+
+  const refreshRentalData = useCallback(async () => {
+    const [itemsData, reservationsData] = await Promise.all([
+      fetchGearItems(),
+      fetchReservations(),
+    ]);
+    if (itemsData.length > 0) setGearItems(itemsData);
+    if (reservationsData.length > 0) setReservations(reservationsData);
   }, []);
 
   useEffect(() => {
@@ -150,7 +163,7 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
             <div style={{ width: 36, height: 36, borderRadius: '50%', backgroundColor: C.pine, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
               <MountainIcon />
             </div>
-            <span style={{ fontSize: 16, fontWeight: 600, color: C.tp, letterSpacing: '-0.01em' }}>Outdoor Adventure</span>
+            <span style={{ fontSize: 16, fontWeight: 600, color: C.tp, letterSpacing: '-0.01em' }}>{OAP_SHORT_NAME}</span>
             {mode === 'staff' && (
               <span style={{ fontSize: 11, backgroundColor: C.sage, color: C.pine, padding: '2px 8px', borderRadius: 999, fontWeight: 600 }}>
                 Staff Portal
@@ -251,6 +264,7 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
             setGearItems={setGearItems}
             reservations={reservations}
             setReservations={setReservations}
+            refreshRentalData={refreshRentalData}
             showToast={showToast}
           />
         ) : role === 'users' && isOAPStaff ? (
@@ -258,6 +272,7 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
         ) : (
           <UserFlow
             gearItems={gearItems}
+            setGearItems={setGearItems}
             userScreen={userScreen}
             setUserScreen={setUserScreen}
             userInfo={userInfo}
@@ -268,6 +283,7 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
             setReservations={setReservations}
             nextResNum={nextResNum}
             setNextResNum={setNextResNum}
+            refreshRentalData={refreshRentalData}
             showToast={showToast}
           />
         )}
@@ -275,8 +291,8 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
 
       {/* Footer */}
       <footer style={{ borderTop: `1px solid ${C.border}`, padding: '14px 32px', textAlign: 'center', fontSize: 13, color: C.td, backgroundColor: C.surface }}>
-        Berea College Outdoor Adventure (OAP)&nbsp;&nbsp;|&nbsp;&nbsp;Base Camp pickup&nbsp;&nbsp;|&nbsp;&nbsp;Questions?&nbsp;
-        <a href="mailto:outdoor@berea.edu" style={{ color: C.ts, textDecoration: 'none' }}>outdoor@berea.edu</a>
+        {OAP_PROGRAM_NAME} (OAP)&nbsp;&nbsp;|&nbsp;&nbsp;Base Camp pickup ({BASE_CAMP_HOURS_LABEL})&nbsp;&nbsp;|&nbsp;&nbsp;Questions?&nbsp;
+        <a href={`mailto:${OAP_CONTACT_EMAIL}`} style={{ color: C.ts, textDecoration: 'none', fontWeight: 500 }}>{OAP_CONTACT_EMAIL}</a>
       </footer>
 
       {/* Toast */}

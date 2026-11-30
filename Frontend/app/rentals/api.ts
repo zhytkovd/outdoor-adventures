@@ -9,13 +9,21 @@ import type {
   CreateReservationPayload,
   PublicReservationLookup,
   EditHistoryEntry,
+  EmailSendResult,
 } from './types';
 
 const API_BASE = '/api/rentals';
 
+export const OAP_PROGRAM_NAME = 'Berea College Outdoor Adventures Program';
+export const OAP_SHORT_NAME = 'Outdoor Adventures Program';
+export const OAP_CONTACT_EMAIL = 'outdooradventures@berea.edu';
+export const BASE_CAMP_HOURS_LABEL = 'Mon–Fri, 9:00 AM – 5:00 PM';
+export const DEFAULT_PICKUP_TIME = '09:00';
+export const DEFAULT_RETURN_TIME = '16:00';
+
 /**
  * Verify user credentials and role against the backend User table (POST /api/rentals/auth).
- * - If the backend returns 401/403 (e.g. unauthorized OAP/staff role claim), throws an error to block sign-in.
+ * - If the backend returns 400/401/403/409, throws an error to block sign-in with the server message.
  * - If the backend returns 200, returns the DB-verified UserInfo (enforcing the DB's authoritative role).
  * - If the backend server is not running yet (network/proxy error), falls back to POC client session.
  */
@@ -42,7 +50,7 @@ export async function verifyUserSignIn(payload: {
     };
   }
 
-  if (res.status === 401 || res.status === 403) {
+  if (res.status === 400 || res.status === 401 || res.status === 403 || res.status === 409) {
     const errData = await res.json().catch(() => ({}));
     throw new Error(
       errData.error || 'Unauthorized role or credentials. Your B# is not authorized for the selected role.'
@@ -63,22 +71,60 @@ export async function verifyUserSignIn(payload: {
   };
 }
 
+function formatLocalDate(d: Date): string {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
 /**
- * Date helper: returns YYYY-MM-DD offset by `days` from a given date (or today).
+ * Date helper: returns local YYYY-MM-DD offset by `days` from a given date (or today).
+ * Uses local calendar dates so same-day pickup is never blocked in the evening by UTC rollover.
  */
 export function addDays(baseDateStr: string, days: number): string {
   const base = baseDateStr ? new Date(`${baseDateStr}T00:00:00`) : new Date();
   base.setDate(base.getDate() + days);
-  return base.toISOString().split('T')[0];
+  return formatLocalDate(base);
 }
 
 export function todayISO(): string {
-  return new Date().toISOString().split('T')[0];
+  return formatLocalDate(new Date());
 }
 
 export function nowTimestamp(): string {
   const now = new Date();
-  return `${now.toISOString().split('T')[0]} ${now.toTimeString().slice(0, 5)}`;
+  return `${formatLocalDate(now)} ${now.toTimeString().slice(0, 5)}`;
+}
+
+/** Formats "14:30" -> "2:30 PM". */
+export function formatTime12h(time24?: string): string {
+  if (!time24) return '';
+  const match = /^(\d{1,2}):(\d{2})/.exec(time24.trim());
+  if (!match) return time24;
+  const hour24 = Number(match[1]);
+  const mins = match[2];
+  const suffix = hour24 >= 12 ? 'PM' : 'AM';
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `${hour12}:${mins} ${suffix}`;
+}
+
+/** Formats YYYY-MM-DD + optional HH:MM cleanly, e.g. "Nov 30, 9:00 AM". */
+export function formatDateTimeShort(dateStr?: string, time24?: string): string {
+  if (!dateStr) return '—';
+  const dt = new Date(`${dateStr}T00:00:00`);
+  const datePart = Number.isNaN(dt.getTime())
+    ? dateStr
+    : dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  const timePart = formatTime12h(time24);
+  return timePart ? `${datePart}, ${timePart}` : datePart;
+}
+
+/** Formats YYYY-MM-DD + optional HH:MM in full, e.g. "2026-11-30 at 9:00 AM". */
+export function formatDateTimeFull(dateStr?: string, time24?: string): string {
+  if (!dateStr) return '—';
+  const timePart = formatTime12h(time24);
+  return timePart ? `${dateStr} at ${timePart}` : dateStr;
 }
 
 export const DEFAULT_CATEGORIES: Category[] = [
@@ -130,22 +176,156 @@ export function lookupReservationPublic(
   if (!found) return null;
 
   const totalGearCount = found.items.reduce((sum, i) => sum + i.quantity, 0);
-  const pickupDate = found.items.map(i => i.dateNeeded).sort()[0] ?? '—';
-  const returnDate = found.items.map(i => i.returnDate).sort().reverse()[0] ?? '—';
+  const sortedByPickup = [...found.items].sort((a, b) =>
+    `${a.dateNeeded} ${a.pickupTime || ''}`.localeCompare(`${b.dateNeeded} ${b.pickupTime || ''}`)
+  );
+  const sortedByReturn = [...found.items].sort((a, b) =>
+    `${b.returnDate} ${b.returnTime || ''}`.localeCompare(`${a.returnDate} ${a.returnTime || ''}`)
+  );
+  const earliest = sortedByPickup[0];
+  const latest = sortedByReturn[0];
   const hasDelivery = found.items.some(i => i.fulfillment === 'Delivery');
 
   return {
     id: found.id,
     status: found.status,
     submittedAt: found.submittedAt,
-    pickupDate,
-    returnDate,
+    pickupDate: earliest?.dateNeeded ?? '—',
+    pickupTime: earliest?.pickupTime,
+    returnDate: latest?.returnDate ?? '—',
+    returnTime: latest?.returnTime,
     checkoutDate: found.checkoutDate,
     checkinDate: found.checkinDate,
     fulfillment: hasDelivery ? 'Delivery' : 'Pickup',
     totalGearCount,
     itemSummaryText: `${totalGearCount} gear unit${totalGearCount !== 1 ? 's' : ''} (${found.items.length} line item${found.items.length !== 1 ? 's' : ''})`,
   };
+}
+
+// ── Email helpers (SMTP + mailto fallback) ───────────────────────────────────
+
+export function buildMailtoHref(params: { to: string; subject: string; body: string }): string {
+  const subject = encodeURIComponent(params.subject);
+  const body = encodeURIComponent(params.body);
+  return `mailto:${params.to}?subject=${subject}&body=${body}`;
+}
+
+function formatReservationItemsForEmail(reservation: Reservation): string {
+  return reservation.items
+    .map(i => {
+      const start = formatDateTimeFull(i.dateNeeded, i.pickupTime);
+      const end = formatDateTimeFull(i.returnDate, i.returnTime);
+      const method =
+        i.fulfillment === 'Delivery' && i.deliveryLocation
+          ? `Delivery (${i.deliveryLocation})`
+          : i.fulfillment === 'Delivery'
+          ? 'Campus Delivery'
+          : 'Base Camp Pickup';
+      return `- ${i.itemName} x${i.quantity} | ${i.fulfillment === 'Delivery' ? 'Delivery' : 'Pickup'}: ${start} | Return: ${end} | ${method}`;
+    })
+    .join('\n');
+}
+
+export function buildReceiptEmailDraft(reservation: Reservation): { to: string; subject: string; text: string } {
+  return {
+    to: reservation.user.email,
+    subject: `${OAP_PROGRAM_NAME} — Reservation #${reservation.id} Receipt`,
+    text: [
+      `Hello ${reservation.user.name},`,
+      '',
+      `Here are the details for your Outdoor Adventures Program gear reservation (#${reservation.id}).`,
+      `Status: ${reservation.status}`,
+      '',
+      'Reserved Equipment:',
+      formatReservationItemsForEmail(reservation),
+      '',
+      `Base Camp Pickup Hours: ${BASE_CAMP_HOURS_LABEL}`,
+      'Standard rental period is up to 2 weeks (14 days).',
+      '',
+      `Questions? Email us at ${OAP_CONTACT_EMAIL}.`,
+      '',
+      'Best regards,',
+      OAP_PROGRAM_NAME,
+    ].join('\n'),
+  };
+}
+
+export function buildDenialEmailDraft(
+  reservation: Reservation,
+  reason: string
+): { to: string; subject: string; text: string } {
+  return {
+    to: reservation.user.email,
+    subject: `${OAP_PROGRAM_NAME} — Reservation #${reservation.id} Update (Denied)`,
+    text: [
+      `Hello ${reservation.user.name},`,
+      '',
+      `Your equipment reservation (#${reservation.id}) with the ${OAP_PROGRAM_NAME} could not be approved at this time.`,
+      ...(reason.trim() ? ['', `Reason / Note from OAP Staff:\n${reason.trim()}`] : []),
+      '',
+      'Requested Equipment:',
+      formatReservationItemsForEmail(reservation),
+      '',
+      `If you have questions or would like to adjust your dates or gear, please reply to ${OAP_CONTACT_EMAIL} or visit Base Camp (${BASE_CAMP_HOURS_LABEL}).`,
+      '',
+      'Best regards,',
+      OAP_PROGRAM_NAME,
+      OAP_CONTACT_EMAIL,
+    ].join('\n'),
+  };
+}
+
+export function buildStudentContactEmailDraft(reservation: Reservation): { to: string; subject: string; text: string } {
+  return {
+    to: reservation.user.email,
+    subject: `${OAP_PROGRAM_NAME} — Regarding Reservation #${reservation.id}`,
+    text: [
+      `Hello ${reservation.user.name},`,
+      '',
+      `We are reaching out regarding your Outdoor Adventures Program reservation #${reservation.id} (Status: ${reservation.status}).`,
+      '',
+      'Reservation Summary:',
+      formatReservationItemsForEmail(reservation),
+      '',
+      '[Write your message here]',
+      '',
+      `Base Camp Pickup Hours: ${BASE_CAMP_HOURS_LABEL}`,
+      `Contact: ${OAP_CONTACT_EMAIL}`,
+      '',
+      'Best regards,',
+      OAP_PROGRAM_NAME,
+    ].join('\n'),
+  };
+}
+
+export async function sendEmailViaBackend(payload: {
+  to: string;
+  subject: string;
+  text: string;
+  replyTo?: string;
+}): Promise<EmailSendResult> {
+  try {
+    const res = await fetch(`${API_BASE}/email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...payload,
+        replyTo: payload.replyTo || OAP_CONTACT_EMAIL,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    return {
+      sent: Boolean(data.sent),
+      configured: Boolean(data.configured),
+      error: typeof data.error === 'string' ? data.error : undefined,
+    };
+  } catch {
+    return {
+      sent: false,
+      configured: false,
+      error: 'Could not reach the backend email endpoint.',
+    };
+  }
 }
 
 /**
@@ -237,41 +417,70 @@ export async function fetchReservations(): Promise<Reservation[]> {
 }
 
 /**
- * Submit a new equipment reservation to the database.
+ * Submit a new equipment reservation (self-serve or OAP manual) to the database.
  */
 export async function createReservation(
   payload: CreateReservationPayload,
   fallbackId: string
 ): Promise<Reservation> {
   const submittedAt = todayISO();
+  const initialStatus: ReservationStatus = payload.initialStatus || 'Pending';
   const initialHistory: EditHistoryEntry = {
     timestamp: nowTimestamp(),
-    staffId: payload.user.bNumber,
-    staffName: payload.user.name,
-    action: 'Reservation submitted (Pending)',
+    staffId: payload.staffId || payload.user.bNumber,
+    staffName: payload.staffId || payload.user.name,
+    action: payload.staffId
+      ? `Manual reservation created (${initialStatus})`
+      : 'Reservation submitted (Pending)',
   };
 
+  let res: Response;
   try {
-    const res = await fetch(`${API_BASE}/reservations`, {
+    res = await fetch(`${API_BASE}/reservations`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...payload, submittedAt, editHistory: [initialHistory] }),
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
   } catch {
     return {
       id: fallbackId,
       userId: payload.user.userId,
+      staffId: payload.staffId,
       user: payload.user,
       items: payload.items,
-      status: 'Pending',
+      status: initialStatus,
       notes: payload.notes,
       conditionNotes: '',
       submittedAt,
+      checkoutDate: initialStatus === 'Checked Out' ? todayISO() : undefined,
       editHistory: [initialHistory],
+      emailResult: { sent: false, configured: false },
     };
   }
+
+  if (res.status === 400 || res.status === 403 || res.status === 404 || res.status === 409) {
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(errData.error || 'Could not create reservation.');
+  }
+
+  if (res.ok) {
+    return await res.json();
+  }
+
+  return {
+    id: fallbackId,
+    userId: payload.user.userId,
+    staffId: payload.staffId,
+    user: payload.user,
+    items: payload.items,
+    status: initialStatus,
+    notes: payload.notes,
+    conditionNotes: '',
+    submittedAt,
+    checkoutDate: initialStatus === 'Checked Out' ? todayISO() : undefined,
+    editHistory: [initialHistory],
+    emailResult: { sent: false, configured: false },
+  };
 }
 
 /**
@@ -281,32 +490,57 @@ export async function updateReservationStatus(
   id: string,
   status: ReservationStatus,
   staffId: string,
-  staffName: string
+  staffName: string,
+  options?: { denialReason?: string; sendEmail?: boolean }
 ): Promise<{
   id: string;
   status: ReservationStatus;
   staffId: string;
   checkoutDate?: string;
+  denialReason?: string;
   historyEntry: EditHistoryEntry;
+  emailResult?: EmailSendResult | null;
 }> {
   const checkoutDate = status === 'Checked Out' ? todayISO() : undefined;
+  const action =
+    status === 'Checked Out'
+      ? 'Checked Out gear'
+      : status === 'Denied' && options?.denialReason?.trim()
+      ? `Ticket status set to Denied — ${options.denialReason.trim()}`
+      : `Ticket status set to ${status}`;
+
   const historyEntry: EditHistoryEntry = {
     timestamp: nowTimestamp(),
     staffId,
     staffName,
-    action: status === 'Checked Out' ? 'Checked Out gear' : `Ticket status set to ${status}`,
+    action,
   };
 
   try {
     const res = await fetch(`${API_BASE}/reservations/${encodeURIComponent(id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status, staffId, checkoutDate, historyEntry }),
+      body: JSON.stringify({
+        status,
+        staffId,
+        checkoutDate,
+        denialReason: options?.denialReason,
+        sendEmail: options?.sendEmail,
+        historyEntry,
+      }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } catch {
-    return { id, status, staffId, checkoutDate, historyEntry };
+    return {
+      id,
+      status,
+      staffId,
+      checkoutDate,
+      denialReason: options?.denialReason,
+      historyEntry,
+      emailResult: options?.sendEmail ? { sent: false, configured: false } : null,
+    };
   }
 }
 
