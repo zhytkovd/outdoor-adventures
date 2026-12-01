@@ -35,11 +35,6 @@ async function getDashboardStats() {
 }
 
 async function getRecentRentals() {
-  const dateClause =
-    filters.start && filters.end ? " AND r.checkout_date BETWEEN ? AND ?" : "";
-
-  const params =
-    filters.start && filters.end ? [filters.start, filters.end] : [];
     
   const [rows] = await pool.query(`
         SELECT
