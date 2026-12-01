@@ -96,3 +96,52 @@ export interface DashboardResponse {
   stats: DashboardStats;
   recentRentals: DashboardRecentRental[];
 }
+
+export interface ReportsRentalStats {
+  totalRentals: number;
+  uniqueItems: number;
+  averageDuration: number;
+}
+
+export interface ReportsRentalStatusBreakdown {
+  reserved: number;
+  active: number;
+  dueSoon: number;
+  overdue: number;
+  returned: number;
+}
+
+export interface ReportsGearStatusBreakdown {
+  available: number;
+  rented: number;
+  maintenance: number;
+  inactive: number;
+}
+
+export interface ReportsRentalHistory {
+  reservation_id: number;
+  student: string;
+  gear: string | null;
+  checkout_date: string | null;
+  checkin_date: string | null;
+  status: "approved" | "checked_out" | "returned";
+}
+
+export interface ReportsGearDemandItem {
+  gear_id: number;
+  name: string;
+  timesRented: number;
+  unitsRented: number;
+}
+
+export interface ReportsResponse {
+  rentalStats: ReportsRentalStats;
+  rentalStatusBreakdown: ReportsRentalStatusBreakdown;
+  gearStatusBreakdown: ReportsGearStatusBreakdown;
+  rentalHistory: ReportsRentalHistory[];
+  gearDemand: {
+    mostRented: ReportsGearDemandItem[];
+    leastRented: ReportsGearDemandItem[];
+  };
+  activeUsers: number;
+}

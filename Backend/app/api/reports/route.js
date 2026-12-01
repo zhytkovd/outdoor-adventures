@@ -42,17 +42,17 @@ export async function GET(request) {
     const rentalStats = await getRentalStats(filter);
     const rentalStatusBreakdown = await getRentalStatusBreakdown(filter);
     const gearStatusBreakdown = await getGearStatusBreakdown();
-    const RentalHistory = await getRentalHistory(filter);
-    const GearDemand = await getGearDemand(filters);
-    const ActiveUsers = await getActiveUsers();
+    const rentalHistory = await getRentalHistory(filter);
+    const gearDemand = await getGearDemand(filter);
+    const activeUsers = await getActiveUsers();
 
     return Response.json({
       rentalStats,
       rentalStatusBreakdown,
       gearStatusBreakdown,
-      RentalHistory,
-      GearDemand,
-      ActiveUsers,
+      rentalHistory,
+      gearDemand,
+      activeUsers,
     });
 
   } catch (error) {

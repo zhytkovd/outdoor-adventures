@@ -11,7 +11,6 @@ import { AddGearPage } from "./gear/AddGearPage";
 import { EditGearPage } from "./gear/EditGearPage";
 import { GearDetailsPage } from "./gear/GearDetailsPage";
 import { GearPage } from "./gear/GearPage";
-import { initialRentals, initialUsers } from "./mockData";
 import { ReportsPage } from "./reports/ReportsPage";
 import type { Gear, GearStatus, Category, InventoryPage } from "./types";
 
@@ -424,13 +423,7 @@ export function InventoryPanel({
         );
 
       case "reports":
-        return (
-          <ReportsPage
-            rentals={initialRentals}
-            gear={gear}
-            users={initialUsers}
-          />
-        );
+        return <ReportsPage gear={gear} />;
 
       case null:
         return null;
