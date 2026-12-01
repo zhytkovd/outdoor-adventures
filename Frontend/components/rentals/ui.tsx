@@ -207,23 +207,19 @@ export function DateInput({
   min?: string;
   max?: string;
 }) {
-  const today = new Date().toISOString().split('T')[0];
+  const today = new Date().toISOString().split("T")[0];
+
   return (
-    <div style={{ position: 'relative' }}>
-      <input
-        type="date"
-        min={min ?? today}
-        max={max}
-        value={value}
-        onChange={e => onChange(e.target.value)}
-        style={{ ...inputBase, paddingRight: 36, cursor: 'pointer' }}
-        onFocus={e => (e.currentTarget.style.borderColor = C.pine)}
-        onBlur={e => (e.currentTarget.style.borderColor = C.border)}
-      />
-      <span style={{ position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none', color: C.ts }}>
-        <CalendarIcon />
-      </span>
-    </div>
+    <input
+      type="date"
+      min={min ?? today}
+      max={max}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      style={{ ...inputBase, cursor: "pointer" }}
+      onFocus={(e) => (e.currentTarget.style.borderColor = C.pine)}
+      onBlur={(e) => (e.currentTarget.style.borderColor = C.border)}
+    />
   );
 }
 
