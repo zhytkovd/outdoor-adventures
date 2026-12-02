@@ -31,15 +31,6 @@ import {
   LifeBuoy,
 } from "lucide-react";
 
-<<<<<<< HEAD
-const iconChoices = ['📦', '⛺', '🥾', '🌊', '🍳', '🧗', '🚲', '🧭']
-
-export function CategoriesPage({ categories, setCategories, gear }: { categories: Category[]; setCategories: React.Dispatch<React.SetStateAction<Category[]>>; gear: Gear[] }) {
-  const [showAddModal, setShowAddModal] = useState(false)
-  const [editingId, setEditingId] = useState<number | null>(null)
-  const [form, setForm] = useState({ name: '', description: '', icon: '📦', subcategories: '' })
-  const [deleteId, setDeleteId] = useState<number | null>(null)
-=======
 // These 25 icons are available in the Add and Edit Category dropdowns.
 const iconOptions = [
   { value: "tent", label: "Tent / Camping" },
@@ -121,6 +112,9 @@ function normalizeIconName(value: string | null): string {
 }
 
 function CategoryIcon({ icon }: { icon: string | null }) {
+  if (icon && /\p{Extended_Pictographic}/u.test(icon)) {
+    return <span className="text-2xl" aria-hidden="true">{icon}</span>;
+  }
   const name = normalizeIconName(icon);
   const Icon = categoryIcons[name as keyof typeof categoryIcons] ?? Package;
 
@@ -184,7 +178,6 @@ export function CategoriesPage({
 
   const modalOpen = showAdd || editingCategoryId !== null;
   const isEditing = editingCategoryId !== null;
->>>>>>> origin
 
   const openAdd = () => {
     setEditingCategoryId(null);
@@ -420,39 +413,6 @@ export function CategoriesPage({
             </>
           }
         >
-<<<<<<< HEAD
-          <div className="space-y-4">
-            <div className="grid grid-cols-[5rem_1fr] gap-3">
-              <Field label="Icon" helper="You can paste your own emoji.">
-                <TextInput
-                value={form.icon} onChange={value => setForm({ ...form, icon: value })} />
-              </Field>
-              <Field label="Name *">
-                <TextInput
-                value={form.name} onChange={value => setForm({ ...form, name: value })} placeholder="e.g., Climbing" />
-              </Field>
-            </div>
-            <fieldset>
-              <legend className="mb-2 text-sm font-medium text-text-p">Choose a category icon</legend>
-              <div className="flex flex-wrap gap-1">
-                {iconChoices.map(icon => (
-                  <button key={icon} type="button" className="seg-btn" data-active={form.icon === icon}
-                    aria-label={`Use ${icon} as the category icon`} aria-pressed={form.icon === icon}
-                    onClick={() => setForm({ ...form, icon })}>
-                    {icon}
-                  </button>
-                ))}
-              </div>
-            </fieldset>
-            <Field label="Description">
-              <Textarea value={form.description} onChange={value => setForm({ ...form, description: value })} placeholder="Equipment included, who uses it, or any restrictions." />
-            </Field>
-            <Field label="Subcategories" helper="Separate names with commas. Spaces after commas are optional.">
-              <TextInput
-              value={form.subcategories} onChange={value => setForm({ ...form, subcategories: value })} placeholder="e.g., Tents, Sleep Systems, Shelter" />
-            </Field>
-          </div>
-=======
           <p className="text-sm text-text-s">
             Permanently delete <strong>{categoryToDelete.name}</strong> and all
             of its subcategories? This cannot be undone.
@@ -465,7 +425,6 @@ export function CategoriesPage({
               {deleteError}
             </p>
           )}
->>>>>>> origin
         </Modal>
       )}
 
@@ -526,6 +485,15 @@ export function CategoriesPage({
                     ))}
                   </select>
                 </div>
+                <input
+                  type="text"
+                  aria-label="Custom category emoji"
+                  placeholder="Or paste an emoji"
+                  maxLength={50}
+                  value={/\p{Extended_Pictographic}/u.test(icon) ? icon : ""}
+                  onChange={(event) => setIcon(event.target.value)}
+                  className="mt-2 w-full rounded-lg border border-border-col bg-white px-3 py-2 text-sm"
+                />
               </div>
               <label className="block text-sm text-text-p">
                 Name *
@@ -545,7 +513,7 @@ export function CategoriesPage({
               <textarea
                 value={description}
                 onChange={(event) => setDescription(event.target.value)}
-                placeholder="Brief description of what goes in this category..."
+                placeholder="Describe what gear belongs here, who uses it, or any restrictions."
                 rows={3}
                 className="mt-1 w-full rounded-lg border border-border-col bg-white px-3 py-2 text-sm resize-y"
               />

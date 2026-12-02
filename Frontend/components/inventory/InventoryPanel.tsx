@@ -1,53 +1,5 @@
 "use client";
 
-<<<<<<< HEAD
-import { useState } from 'react'
-import { CategoriesPage } from './categories/CategoriesPage'
-import { DashboardPage } from './dashboard/DashboardPage'
-import { AddGearPage } from './gear/AddGearPage'
-import { EditGearPage } from './gear/EditGearPage'
-import { GearDetailsPage } from './gear/GearDetailsPage'
-import { GearPage } from './gear/GearPage'
-import { initialCategories, initialGear } from './mockData'
-import { ReportsPage } from './reports/ReportsPage'
-import { addDays, todayISO } from '@/app/rentals/api'
-import type { Reservation } from '@/app/rentals/types'
-import type { Category, Gear, InventoryPage, Rental, RentalStatus } from './types'
-
-function summarizeReservations(reservations: Reservation[]): Rental[] {
-  const today = todayISO()
-  const dueSoon = addDays(today, 2)
-  return [...reservations].sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)).flatMap(reservation => {
-    if (reservation.status === 'Denied' || reservation.status === 'Pending' || !reservation.items.length) return []
-    const startDate = reservation.checkoutDate || reservation.items.map(item => item.dateNeeded).sort()[0]
-    const dueDate = reservation.items.map(item => item.returnDate).sort()[0]
-    const endDate = reservation.checkinDate || reservation.items.map(item => item.returnDate).sort().at(-1)!
-    let status: RentalStatus = 'Trip Reserved'
-    if (reservation.status === 'Returned') status = 'Returned'
-    if (reservation.status === 'Checked Out') {
-      status = dueDate < today ? 'Overdue' : dueDate <= dueSoon ? 'Due Soon' : 'Active'
-    }
-    return [{
-      id: reservation.id,
-      renterId: reservation.userId || reservation.user.bNumber,
-      renter: reservation.user.name,
-      gear: reservation.items.map(item => item.itemName),
-      startDate,
-      dueDate,
-      status,
-      durationDays: Math.max(0, (Date.parse(endDate) - Date.parse(startDate)) / 86400000),
-    }]
-  })
-}
-
-export function InventoryPanel({ page, selectedId, navigate, reservations, reservationLoad, openReservations }: {
-  reservations: Reservation[]
-  reservationLoad: 'loading' | 'ready' | 'unavailable'
-  openReservations: () => void
-  page: InventoryPage | null
-  selectedId: number | null
-  navigate: (page: InventoryPage, id?: number) => void
-=======
 import { useState, useEffect } from "react";
 import {
   CategoriesPage,
@@ -59,9 +11,10 @@ import { AddGearPage } from "./gear/AddGearPage";
 import { EditGearPage } from "./gear/EditGearPage";
 import { GearDetailsPage } from "./gear/GearDetailsPage";
 import { GearPage } from "./gear/GearPage";
-import { initialRentals, initialUsers } from "./mockData";
+import { addDays, todayISO } from "@/app/rentals/api";
+import type { Reservation } from "@/app/rentals/types";
 import { ReportsPage } from "./reports/ReportsPage";
-import type { Gear, GearStatus, Category, InventoryPage } from "./types";
+import type { Gear, GearStatus, Category, InventoryPage, Rental, RentalStatus } from "./types";
 
 // Backend gear structure
 type ApiGear = {
@@ -198,15 +151,46 @@ async function fetchGear(): Promise<Gear[]> {
   return data.map(mapApiGear);
 }
 
+function summarizeReservations(reservations: Reservation[]): Rental[] {
+  const today = todayISO()
+  const dueSoon = addDays(today, 2)
+  return [...reservations].sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)).flatMap(reservation => {
+    if (reservation.status === 'Denied' || reservation.status === 'Pending' || !reservation.items.length) return []
+    const startDate = reservation.checkoutDate || reservation.items.map(item => item.dateNeeded).sort()[0]
+    const dueDate = reservation.items.map(item => item.returnDate).sort()[0]
+    const endDate = reservation.checkinDate || reservation.items.map(item => item.returnDate).sort().at(-1)!
+    let status: RentalStatus = 'Trip Reserved'
+    if (reservation.status === 'Returned') status = 'Returned'
+    if (reservation.status === 'Checked Out') {
+      status = dueDate < today ? 'Overdue' : dueDate <= dueSoon ? 'Due Soon' : 'Active'
+    }
+    return [{
+      id: reservation.id,
+      renterId: reservation.userId || reservation.user.bNumber,
+      renter: reservation.user.name,
+      gear: reservation.items.map(item => item.itemName),
+      startDate,
+      dueDate,
+      status,
+      durationDays: Math.max(0, (Date.parse(endDate) - Date.parse(startDate)) / 86400000),
+    }]
+  })
+}
+
 export function InventoryPanel({
   page,
   selectedId,
   navigate,
+  reservations,
+  reservationLoad,
+  openReservations,
 }: {
   page: InventoryPage | null;
   selectedId: number | null;
+  reservations: Reservation[];
+  reservationLoad: "loading" | "ready" | "unavailable";
+  openReservations: () => void;
   navigate: (page: InventoryPage, id?: number) => void;
->>>>>>> origin
 }) {
   const [gear, setGear] = useState<Gear[]>([]);
   const [loading, setLoading] = useState(true);
@@ -215,16 +199,11 @@ export function InventoryPanel({
   const [categoriesError, setCategoriesError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-<<<<<<< HEAD
-  const rentals = summarizeReservations(reservations)
-  const selectedGear = gear.find(g => g.id === selectedId)
-=======
   // Load gear when component mounts
   useEffect(() => {
     async function loadGear() {
       setLoading(true);
       setError(null);
->>>>>>> origin
 
       try {
         const data = await fetchGear();
@@ -428,31 +407,13 @@ export function InventoryPanel({
     await Promise.all([refreshGear(), refreshCategories()]);
   };
 
+  const rentals = summarizeReservations(reservations);
+
   // Render selected inventory page
   const renderPage = () => {
     switch (page) {
-<<<<<<< HEAD
-      case 'dashboard':
-        return <DashboardPage rentals={reservationLoad === 'ready' ? rentals : null} openReservations={openReservations} />
-      case 'gear':
-        return <GearPage gear={gear} navigate={navigate} />
-      case 'gear-details':
-        return selectedGear
-          ? <GearDetailsPage gearItem={selectedGear} navigate={navigate} />
-          : <GearPage gear={gear} navigate={navigate} />
-      case 'add-gear':
-        return <AddGearPage navigate={navigate} onAdd={addGear} />
-      case 'edit-gear':
-        return selectedGear
-          ? <EditGearPage gearItem={selectedGear} navigate={navigate} onSave={saveGear} onDelete={deleteGear} />
-          : <GearPage gear={gear} navigate={navigate} />
-      case 'categories':
-        return <CategoriesPage categories={categories} setCategories={setCategories} gear={gear} />
-      case 'reports':
-        return <ReportsPage rentals={rentals} showRentalData={reservationLoad === 'ready'} gear={gear} />
-=======
       case "dashboard":
-        return <DashboardPage rentals={initialRentals} />;
+        return <DashboardPage rentals={reservationLoad === "ready" ? rentals : null} openReservations={openReservations} />;
 
       case "gear":
         return <GearPage gear={gear} navigate={navigate} />;
@@ -500,13 +461,12 @@ export function InventoryPanel({
       case "reports":
         return (
           <ReportsPage
-            rentals={initialRentals}
+            rentals={rentals}
             gear={gear}
-            users={initialUsers}
+            showRentalData={reservationLoad === "ready"}
           />
         );
 
->>>>>>> origin
       case null:
         return null;
     }
@@ -544,21 +504,14 @@ export function InventoryPanel({
     }
   }
 
-<<<<<<< HEAD
-  if (page === null) return null
-
   return (
     <div className="min-w-0">
-      {page !== 'dashboard' && <p className="mb-3 text-sm text-text-s">Gear and categories use sample data. Changes last until you sign out or reload.</p>}
-      {(page === 'dashboard' || page === 'reports') && reservationLoad !== 'ready' && (
+      {(page === "dashboard" || page === "reports") && reservationLoad !== "ready" && (
         <p role="status" className="mb-3 text-sm text-text-s">
-          {reservationLoad === 'loading' ? 'Loading reservations...' : 'Reservation data is unavailable.'}
+          {reservationLoad === "loading" ? "Loading reservations..." : "Reservation data is unavailable."}
         </p>
       )}
       {renderPage()}
     </div>
-  )
-=======
-  return <div className="min-w-0">{renderPage()}</div>;
->>>>>>> origin
+  );
 }

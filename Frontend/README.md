@@ -33,7 +33,7 @@ npm run dev
 
 **Tabs** (second row under the header): Dashboard · OAP Reservations · Reserve Gear · Gear & Logistics · Categories · Users · Reports.
 
-Gear & Logistics, Dashboard, Categories, and the non-donor reports use [sample inventory data](./components/inventory/mockData.ts). Sample inventory edits carry between those tabs until sign-out or reload. Use Reserve Gear to create reservations.
+Gear & Logistics and Categories use the inventory API. Dashboard and the rental reports use the reservation API and show a message when reservation data is unavailable. Use Reserve Gear to create reservations.
 
 In **Reports → Overview**, filter rental activity by the previous calendar month, the previous calendar year, or an inclusive custom date range. Rental records are grouped by start date. Gear and registered-user counts show the current snapshot.
 
