@@ -112,6 +112,9 @@ function normalizeIconName(value: string | null): string {
 }
 
 function CategoryIcon({ icon }: { icon: string | null }) {
+  if (icon && /\p{Extended_Pictographic}/u.test(icon)) {
+    return <span className="text-2xl" aria-hidden="true">{icon}</span>;
+  }
   const name = normalizeIconName(icon);
   const Icon = categoryIcons[name as keyof typeof categoryIcons] ?? Package;
 
@@ -482,6 +485,15 @@ export function CategoriesPage({
                     ))}
                   </select>
                 </div>
+                <input
+                  type="text"
+                  aria-label="Custom category emoji"
+                  placeholder="Or paste an emoji"
+                  maxLength={50}
+                  value={/\p{Extended_Pictographic}/u.test(icon) ? icon : ""}
+                  onChange={(event) => setIcon(event.target.value)}
+                  className="mt-2 w-full rounded-lg border border-border-col bg-white px-3 py-2 text-sm"
+                />
               </div>
               <label className="block text-sm text-text-p">
                 Name *
@@ -501,7 +513,7 @@ export function CategoriesPage({
               <textarea
                 value={description}
                 onChange={(event) => setDescription(event.target.value)}
-                placeholder="Brief description of what goes in this category..."
+                placeholder="Describe what gear belongs here, who uses it, or any restrictions."
                 rows={3}
                 className="mt-1 w-full rounded-lg border border-border-col bg-white px-3 py-2 text-sm resize-y"
               />

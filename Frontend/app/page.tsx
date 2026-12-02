@@ -61,14 +61,14 @@ export default function HomePage() {
           <div style={{ width: 36, height: 36, borderRadius: '50%', backgroundColor: C.pine, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
             <MountainIcon />
           </div>
-          <span style={{ fontSize: 16, fontWeight: 600, color: C.tp, letterSpacing: '-0.01em' }}>Outdoor Adventure</span>
+          <span style={{ fontSize: 16, fontWeight: 600, color: C.tp, letterSpacing: '-0.01em' }}>Outdoor Adventure Program</span>
         </div>
       </header>
 
       <main style={{ flex: 1, width: '100%', maxWidth: 880, margin: '0 auto', padding: '56px 16px 64px' }}>
         <div style={{ textAlign: 'center', marginBottom: 40 }}>
           <h1 style={{ fontSize: 'clamp(28px, 5vw, 36px)', fontWeight: 700, color: C.tp, margin: 0, letterSpacing: '-0.02em' }}>
-            Berea Outdoor Adventure
+            Berea Outdoor Adventure Program
           </h1>
           <p style={{ fontSize: 16, color: C.ts, marginTop: 10 }}>
             Borrow tents, kayaks, packs, and more from Base Camp. Rentals are free.
@@ -94,8 +94,8 @@ export default function HomePage() {
       </main>
 
       <footer style={{ borderTop: `1px solid ${C.border}`, padding: '14px 16px', textAlign: 'center', fontSize: 13, color: C.td, backgroundColor: C.surface }}>
-        Berea College Outdoor Adventure (OAP)&nbsp;&nbsp;|&nbsp;&nbsp;Base Camp pickup&nbsp;&nbsp;|&nbsp;&nbsp;Questions?&nbsp;
-        <a href="mailto:outdoor@berea.edu" style={{ color: C.ts, textDecoration: 'none' }}>outdoor@berea.edu</a>
+        Berea College Outdoor Adventure Program (OAP)&nbsp;&nbsp;|&nbsp;&nbsp;Base Camp pickup&nbsp;&nbsp;|&nbsp;&nbsp;Questions?&nbsp;
+        <a href="mailto:outdooradventures@berea.edu" style={{ color: C.ts, textDecoration: 'none' }}>outdooradventures@berea.edu</a>
       </footer>
     </div>
   );

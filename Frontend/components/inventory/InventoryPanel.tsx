@@ -11,9 +11,10 @@ import { AddGearPage } from "./gear/AddGearPage";
 import { EditGearPage } from "./gear/EditGearPage";
 import { GearDetailsPage } from "./gear/GearDetailsPage";
 import { GearPage } from "./gear/GearPage";
-import { initialRentals, initialUsers } from "./mockData";
+import { addDays, todayISO } from "@/app/rentals/api";
+import type { Reservation } from "@/app/rentals/types";
 import { ReportsPage } from "./reports/ReportsPage";
-import type { Gear, GearStatus, Category, InventoryPage } from "./types";
+import type { Gear, GearStatus, Category, InventoryPage, Rental, RentalStatus } from "./types";
 
 // Backend gear structure
 type ApiGear = {
@@ -150,13 +151,45 @@ async function fetchGear(): Promise<Gear[]> {
   return data.map(mapApiGear);
 }
 
+function summarizeReservations(reservations: Reservation[]): Rental[] {
+  const today = todayISO()
+  const dueSoon = addDays(today, 2)
+  return [...reservations].sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)).flatMap(reservation => {
+    if (reservation.status === 'Denied' || reservation.status === 'Pending' || !reservation.items.length) return []
+    const startDate = reservation.checkoutDate || reservation.items.map(item => item.dateNeeded).sort()[0]
+    const dueDate = reservation.items.map(item => item.returnDate).sort()[0]
+    const endDate = reservation.checkinDate || reservation.items.map(item => item.returnDate).sort().at(-1)!
+    let status: RentalStatus = 'Trip Reserved'
+    if (reservation.status === 'Returned') status = 'Returned'
+    if (reservation.status === 'Checked Out') {
+      status = dueDate < today ? 'Overdue' : dueDate <= dueSoon ? 'Due Soon' : 'Active'
+    }
+    return [{
+      id: reservation.id,
+      renterId: reservation.userId || reservation.user.bNumber,
+      renter: reservation.user.name,
+      gear: reservation.items.map(item => item.itemName),
+      startDate,
+      dueDate,
+      status,
+      durationDays: Math.max(0, (Date.parse(endDate) - Date.parse(startDate)) / 86400000),
+    }]
+  })
+}
+
 export function InventoryPanel({
   page,
   selectedId,
   navigate,
+  reservations,
+  reservationLoad,
+  openReservations,
 }: {
   page: InventoryPage | null;
   selectedId: number | null;
+  reservations: Reservation[];
+  reservationLoad: "loading" | "ready" | "unavailable";
+  openReservations: () => void;
   navigate: (page: InventoryPage, id?: number) => void;
 }) {
   const [gear, setGear] = useState<Gear[]>([]);
@@ -374,11 +407,13 @@ export function InventoryPanel({
     await Promise.all([refreshGear(), refreshCategories()]);
   };
 
+  const rentals = summarizeReservations(reservations);
+
   // Render selected inventory page
   const renderPage = () => {
     switch (page) {
       case "dashboard":
-        return <DashboardPage rentals={initialRentals} />;
+        return <DashboardPage rentals={reservationLoad === "ready" ? rentals : null} openReservations={openReservations} />;
 
       case "gear":
         return <GearPage gear={gear} navigate={navigate} />;
@@ -426,9 +461,9 @@ export function InventoryPanel({
       case "reports":
         return (
           <ReportsPage
-            rentals={initialRentals}
+            rentals={rentals}
             gear={gear}
-            users={initialUsers}
+            showRentalData={reservationLoad === "ready"}
           />
         );
 
@@ -469,5 +504,14 @@ export function InventoryPanel({
     }
   }
 
-  return <div className="min-w-0">{renderPage()}</div>;
+  return (
+    <div className="min-w-0">
+      {(page === "dashboard" || page === "reports") && reservationLoad !== "ready" && (
+        <p role="status" className="mb-3 text-sm text-text-s">
+          {reservationLoad === "loading" ? "Loading reservations..." : "Reservation data is unavailable."}
+        </p>
+      )}
+      {renderPage()}
+    </div>
+  );
 }
