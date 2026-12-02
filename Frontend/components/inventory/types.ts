@@ -3,19 +3,7 @@ export type InventoryPage = 'dashboard' | 'gear' | 'categories' | 'reports'
 
 export type RentalStatus = 'Trip Reserved' | 'Active' | 'Due Soon' | 'Overdue' | 'Returned'
 export type GearStatus = 'Available' | 'Rented' | 'Maintenance' | 'Inactive'
-type UserRole = 'Student' | 'Staff' | 'Admin'
-type UserStatus = 'Active' | 'Inactive'
 export type AccessLevel = 'Everyone' | 'Staff only'
-
-export interface User {
-  id: number
-  name: string
-  email: string
-  role: UserRole
-  status: UserStatus
-  rentals: number
-  joined: string
-}
 
 export interface Category {
   id: number
@@ -27,9 +15,10 @@ export interface Category {
 }
 
 export interface Rental {
-  id: number
-  student: string
-  gear: string
+  id: string
+  renterId: string
+  renter: string
+  gear: string[]
   startDate: string
   dueDate: string
   status: RentalStatus
@@ -43,6 +32,8 @@ export interface Gear {
   subcategory: string
   size: string
   purchaseDate: string
+  purchasePrice?: number
+  illustrationType?: string
   condition: string
   status: GearStatus
   description: string

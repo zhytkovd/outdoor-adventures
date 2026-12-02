@@ -3,6 +3,8 @@ import { Btn, Card, Field, Modal, Textarea, TextInput } from '@/components/renta
 import { headingStyle } from '../InventoryUi'
 import type { Category, Gear } from '../types'
 
+const iconChoices = ['📦', '⛺', '🥾', '🌊', '🍳', '🧗', '🚲', '🧭']
+
 export function CategoriesPage({ categories, setCategories, gear }: { categories: Category[]; setCategories: React.Dispatch<React.SetStateAction<Category[]>>; gear: Gear[] }) {
   const [showAddModal, setShowAddModal] = useState(false)
   const [editingId, setEditingId] = useState<number | null>(null)
@@ -101,7 +103,7 @@ export function CategoriesPage({ categories, setCategories, gear }: { categories
         >
           <div className="space-y-4">
             <div className="grid grid-cols-[5rem_1fr] gap-3">
-              <Field label="Icon">
+              <Field label="Icon" helper="You can paste your own emoji.">
                 <TextInput
                 value={form.icon} onChange={value => setForm({ ...form, icon: value })} />
               </Field>
@@ -110,10 +112,22 @@ export function CategoriesPage({ categories, setCategories, gear }: { categories
                 value={form.name} onChange={value => setForm({ ...form, name: value })} placeholder="e.g., Climbing" />
               </Field>
             </div>
+            <fieldset>
+              <legend className="mb-2 text-sm font-medium text-text-p">Choose a category icon</legend>
+              <div className="flex flex-wrap gap-1">
+                {iconChoices.map(icon => (
+                  <button key={icon} type="button" className="seg-btn" data-active={form.icon === icon}
+                    aria-label={`Use ${icon} as the category icon`} aria-pressed={form.icon === icon}
+                    onClick={() => setForm({ ...form, icon })}>
+                    {icon}
+                  </button>
+                ))}
+              </div>
+            </fieldset>
             <Field label="Description">
-              <Textarea value={form.description} onChange={value => setForm({ ...form, description: value })} placeholder="Brief description of what goes in this category..." />
+              <Textarea value={form.description} onChange={value => setForm({ ...form, description: value })} placeholder="Equipment included, who uses it, or any restrictions." />
             </Field>
-            <Field label="Subcategories" helper="Separate subcategories with commas.">
+            <Field label="Subcategories" helper="Separate names with commas. Spaces after commas are optional.">
               <TextInput
               value={form.subcategories} onChange={value => setForm({ ...form, subcategories: value })} placeholder="e.g., Tents, Sleep Systems, Shelter" />
             </Field>

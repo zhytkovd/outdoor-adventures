@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Card } from '@/components/rentals/ui'
 import { RentalBadge, headingStyle } from '../InventoryUi'
-import type { Gear, GearStatus, Rental, RentalStatus, User } from '../types'
+import type { Gear, GearStatus, Rental, RentalStatus } from '../types'
 import { itemType } from '../gear/gearNames'
 import { DonorReport } from './DonorReport'
 import { filterRentalsByStartDate, previousCalendarRange } from './reportDates'
@@ -54,7 +54,7 @@ function BarChart({ data }: { data: { label: string; count: number; color: strin
   )
 }
 
-export function ReportsPage({ rentals, gear, users }: { rentals: Rental[]; gear: Gear[]; users: User[] }) {
+export function ReportsPage({ rentals, gear, showRentalData }: { rentals: Rental[]; gear: Gear[]; showRentalData: boolean }) {
   const [activeTab, setActiveTab] = useState<'overview' | 'rentals' | 'gear' | 'donors'>('overview')
   const [period, setPeriod] = useState<typeof periods[number]['key']>('all')
   const [start, setStart] = useState('')
@@ -68,26 +68,27 @@ export function ReportsPage({ rentals, gear, users }: { rentals: Rental[]; gear:
     : previousCalendarRange(period, new Date())
   const showOverview = !customIncomplete && !customInvalid && !customReversed
   const overviewRentals = range ? filterRentalsByStartDate(rentals, range) : rentals
-  const activeRentals = overviewRentals.filter(r => r.status === 'Active').length
+  const checkedOut = rentals.filter(r => ['Active', 'Due Soon', 'Overdue'].includes(r.status))
+  const activeUsers = new Set(checkedOut.map(r => r.renterId)).size
+  const startedRentals = overviewRentals.filter(r => r.status !== 'Trip Reserved')
+  const uniqueRenters = new Set(startedRentals.map(r => r.renterId)).size
   const availableGear = gear.filter(g => g.status === 'Available').length
   const rentedGear = gear.filter(g => g.status === 'Rented').length
-  const activeUsers = users.filter(u => u.status === 'Active').length
-  const averageDuration = overviewRentals.length
-    ? Math.round((overviewRentals.reduce((sum, rental) => sum + rental.durationDays, 0) / overviewRentals.length) * 10) / 10
+  const averageDuration = startedRentals.length
+    ? Math.round((startedRentals.reduce((sum, rental) => sum + rental.durationDays, 0) / startedRentals.length) * 10) / 10
     : null
-  const uniqueRentalTypes = new Set(overviewRentals.map(r => itemType(r.gear))).size
+  const uniqueRentalTypes = new Set(startedRentals.flatMap(r => r.gear.map(itemType))).size
   const rentalTypeCounts = Array.from(new Set(gear.map(g => itemType(g.name)))).map(name => ({
     name,
-    count: rentals.filter(r => itemType(r.gear) === name).length,
+    count: rentals.filter(r => r.status !== 'Trip Reserved' && r.gear.some(item => itemType(item) === name)).length,
     category: gear.find(g => itemType(g.name) === name)?.category ?? '—',
   })).sort((a, b) => b.count - a.count)
   const leastRented = [...rentalTypeCounts].sort((a, b) => a.count - b.count).slice(0, 4)
   const tentSizeDemand = Array.from(new Set(gear.filter(g => itemType(g.name) === 'Tent').map(g => g.size))).map(size => ({
     size,
-    rentals: rentals.filter(r => {
-      const rentedGear = gear.find(g => g.name === r.gear)
-      return itemType(r.gear) === 'Tent' && rentedGear?.size === size
-    }).length,
+    rentals: rentals.filter(r => r.status !== 'Trip Reserved' &&
+      r.gear.some(name => itemType(name) === 'Tent' && gear.some(g => g.name === name && g.size === size))
+    ).length,
   })).sort((a, b) => b.rentals - a.rentals)
   const gearStatusBreakdown: { label: GearStatus; count: number; color: string }[] = [
     { label: 'Available', count: availableGear, color: 'bg-pine' },
@@ -114,7 +115,7 @@ export function ReportsPage({ rentals, gear, users }: { rentals: Rental[]; gear:
         ))}
       </div>
 
-      {activeTab === 'overview' && (
+      {activeTab === 'overview' && showRentalData && (
         <div className="space-y-5">
           <Card className="space-y-3 p-4">
             <fieldset>
@@ -155,14 +156,14 @@ export function ReportsPage({ rentals, gear, users }: { rentals: Rental[]; gear:
 
           {showOverview && (
             <>
-              {overviewRentals.length === 0 && <p role="status" className="text-sm text-text-s">No rentals started in this period.</p>}
+              {startedRentals.length === 0 && <p role="status" className="text-sm text-text-s">No gear was checked out in this period.</p>}
               <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
                 {[
-                  { label: 'Total Rentals', value: overviewRentals.length, sub: 'started in period' },
+                  { label: 'Total Rentals', value: startedRentals.length, sub: 'checked out in period' },
                   { label: 'Unique Items', value: uniqueRentalTypes, sub: 'gear types rented' },
                   { label: 'Avg. Duration', value: averageDuration === null ? '—' : `${averageDuration}d`, sub: 'per rental' },
-                  { label: 'Active Now', value: activeRentals, sub: 'still active from period' },
-                  { label: 'Active Users', value: activeUsers, sub: 'currently registered' },
+                  { label: 'Unique Renters', value: uniqueRenters, sub: 'people who checked out gear in this period' },
+                  { label: 'Active Users', value: activeUsers, sub: 'people with gear currently checked out, across all dates' },
                 ].map(s => (
                   <Card key={s.label} className="p-4 text-center">
                     <div className="text-2xl font-bold text-text-p">{s.value}</div>
@@ -187,7 +188,7 @@ export function ReportsPage({ rentals, gear, users }: { rentals: Rental[]; gear:
         </div>
       )}
 
-      {activeTab === 'rentals' && (
+      {activeTab === 'rentals' && showRentalData && (
         <div className="space-y-5">
           <Card className="p-5">
             <h3 className="font-semibold text-text-p mb-4 text-sm uppercase ">Rental Status Breakdown</h3>
@@ -202,7 +203,7 @@ export function ReportsPage({ rentals, gear, users }: { rentals: Rental[]; gear:
               <table className="w-full text-sm">
                 <thead>
                   <tr className="bg-table-hd text-text-s text-xs ">
-                    <th className="text-left px-5 py-3 font-medium">Student</th>
+                    <th className="text-left px-5 py-3 font-medium">Renter</th>
                     <th className="text-left px-5 py-3 font-medium">Gear</th>
                     <th className="text-left px-5 py-3 font-medium">Due</th>
                     <th className="text-left px-5 py-3 font-medium">Status</th>
@@ -211,8 +212,8 @@ export function ReportsPage({ rentals, gear, users }: { rentals: Rental[]; gear:
                 <tbody>
                   {rentals.map((r, i) => (
                     <tr key={r.id} className={i < rentals.length - 1 ? 'border-b border-border-col' : ''}>
-                      <td className="px-5 py-3 font-medium text-text-p">{r.student}</td>
-                      <td className="px-5 py-3 text-text-s">{r.gear}</td>
+                      <td className="px-5 py-3 font-medium text-text-p">{r.renter}</td>
+                      <td className="px-5 py-3 text-text-s">{r.gear.join(', ')}</td>
                       <td className="px-5 py-3 text-text-s text-xs">{r.dueDate}</td>
                       <td className="px-5 py-3"><RentalBadge status={r.status} /></td>
                     </tr>
@@ -264,7 +265,7 @@ export function ReportsPage({ rentals, gear, users }: { rentals: Rental[]; gear:
                 {leastRented.map(item => (
                   <div key={item.name} className="flex items-center justify-between">
                     <span className="text-sm text-text-p">{item.name}</span>
-                    <span className="text-xs text-text-s">{item.count} rentals</span>
+                    <span className="text-xs text-text-s">{showRentalData ? `${item.count} rentals` : '—'}</span>
                   </div>
                 ))}
               </div>
@@ -277,7 +278,7 @@ export function ReportsPage({ rentals, gear, users }: { rentals: Rental[]; gear:
                   <div key={item.size} className="flex items-center justify-between">
                     <span className="text-sm text-text-p">{item.size}</span>
                     <span className={`text-xs font-medium ${index === 0 ? 'text-pine' : 'text-text-s'}`}>
-                      {item.rentals} rentals{index === 0 ? ' · Buy more' : ''}
+                      {showRentalData ? `${item.rentals} rentals${index === 0 && item.rentals > 0 ? ' · Buy more' : ''}` : '—'}
                     </span>
                   </div>
                 ))}

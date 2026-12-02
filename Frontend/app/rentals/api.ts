@@ -224,14 +224,15 @@ export async function deleteGearItemFromDb(
 
 /**
  * Fetch all reservations from the database via Rentals API.
- * Returns an empty array if the backend database API is not running or has no reservations yet.
+ * By default, returns an empty array if the backend API is unavailable.
  */
-export async function fetchReservations(): Promise<Reservation[]> {
+export async function fetchReservations({ throwOnError = false } = {}): Promise<Reservation[]> {
   try {
     const res = await fetch(`${API_BASE}/reservations`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
-  } catch {
+  } catch (error) {
+    if (throwOnError) throw error;
     return [];
   }
 }

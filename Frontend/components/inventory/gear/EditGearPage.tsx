@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Btn, Card, Field, Modal, SelectInput, Textarea, TextInput } from '@/components/rentals/ui'
+import { Btn, Card, DateInput, Field, Modal, SelectInput, Textarea, TextInput } from '@/components/rentals/ui'
+import { GearAppearanceFields, purchasePriceError } from './GearAppearanceFields'
 import { headingStyle } from '../InventoryUi'
 import type { AccessLevel, Gear, GearStatus, InventoryPage } from '../types'
 import { GearIllustration } from '@/components/rentals/illustrations'
@@ -17,6 +18,7 @@ export function EditGearPage({
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const [showStatusConfirm, setShowStatusConfirm] = useState(false)
   const [pendingStatus, setPendingStatus] = useState<GearStatus>(gearItem.status)
+  const [price, setPrice] = useState(gearItem.purchasePrice?.toString() ?? '')
   const [success, setSuccess] = useState(false)
 
   useEffect(() => {
@@ -40,7 +42,8 @@ export function EditGearPage({
   }
 
   const handleSave = () => {
-    onSave(form)
+    if (purchasePriceError(price)) return
+    onSave({ ...form, purchasePrice: price.trim() ? Number(price) : undefined })
     setSuccess(true)
   }
 
@@ -72,7 +75,7 @@ export function EditGearPage({
       <Card className="p-6 space-y-4">
         <div className="flex items-center gap-4 pb-4 border-b border-border-col">
           <div className="w-16 h-16 bg-sage rounded-lg border border-sage flex items-center justify-center">
-            <GearIllustration type={gearIllustrationType(gearItem.name)} />
+            <GearIllustration type={form.illustrationType || gearIllustrationType(form.name)} />
           </div>
           <div>
             <div className="text-xs text-text-dis uppercase font-medium mb-1">Name *</div>
@@ -101,7 +104,8 @@ export function EditGearPage({
 
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Purchase Date">
-            <TextInput
+            <DateInput
+              min=""
               value={form.purchaseDate}
               onChange={value => setForm({ ...form, purchaseDate: value })}
             />
@@ -119,7 +123,11 @@ export function EditGearPage({
           <Field label="Condition">
             <SelectInput
               value={form.condition}
-              onChange={value => setForm({ ...form, condition: value })}
+              onChange={condition => setForm({
+                ...form,
+                condition,
+                status: condition === 'Needs Repair' && form.status === 'Available' ? 'Maintenance' : form.status,
+              })}
               options={['Excellent', 'Good', 'Fair', 'Needs Repair'].map(value => ({ label: value, value }))}
             />
           </Field>
@@ -127,11 +135,17 @@ export function EditGearPage({
             <SelectInput
               value={form.status}
               onChange={value => handleStatusChange(value as GearStatus)}
-              options={['Available', 'Rented', 'Maintenance', 'Inactive'].map(value => ({ label: value, value }))}
+              options={[...(form.condition === 'Needs Repair' ? [] : ['Available']), 'Rented', 'Maintenance', 'Inactive'].map(value => ({ label: value, value }))}
             />
           </Field>
         </div>
 
+        <GearAppearanceFields
+          price={price}
+          illustration={form.illustrationType ?? ''}
+          onPriceChange={setPrice}
+          onIllustrationChange={illustrationType => setForm({ ...form, illustrationType })}
+        />
         <Field label="Description">
           <Textarea
             value={form.description}
@@ -183,7 +197,7 @@ export function EditGearPage({
         <p className="text-sm text-text-s mb-5">
           Are you sure you want to mark <strong>{form.name}</strong> as Inactive?
           <br /><br />
-          This item will no longer appear in the available gear list and cannot be selected for new rentals.
+          This item will be excluded from available gear in the sample inventory.
         </p>
         </Modal>
       )}

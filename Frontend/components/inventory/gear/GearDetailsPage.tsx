@@ -24,7 +24,7 @@ export function GearDetailsPage({
       <Card className="p-6">
         <div className="flex items-start gap-6 mb-6">
           <div className="w-24 h-24 bg-sage rounded-lg border border-sage flex items-center justify-center shrink-0">
-            <GearIllustration type={gearIllustrationType(gearItem.name)} />
+            <GearIllustration type={gearItem.illustrationType || gearIllustrationType(gearItem.name)} />
           </div>
           <div className="flex-1">
             <div className="text-xs text-text-dis uppercase font-medium mb-1">Name</div>
@@ -50,6 +50,12 @@ export function GearDetailsPage({
           <div>
             <div className="text-xs text-text-dis uppercase font-medium mb-1">Purchase Date</div>
             <div className="text-text-p">{gearItem.purchaseDate}</div>
+          </div>
+          <div>
+            <div className="text-xs text-text-dis uppercase font-medium mb-1">Purchase Price</div>
+            <div className="text-text-p">
+              {gearItem.purchasePrice === undefined ? '—' : gearItem.purchasePrice.toLocaleString('en-US', { style: 'currency', currency: 'USD' })}
+            </div>
           </div>
           <div>
             <div className="text-xs text-text-dis uppercase font-medium mb-1">Condition</div>

@@ -10,6 +10,7 @@ export function GearPage({ gear, navigate }: { gear: Gear[]; navigate: (p: Inven
   const [accessFilter, setAccessFilter] = useState<'All' | AccessLevel>('All')
   const [search, setSearch] = useState('')
 
+  const availableCount = gear.filter(item => item.status === 'Available').length
   const filters: GearFilter[] = ['All', 'Available', 'Rented', 'Maintenance', 'Inactive']
   const filtered = gear.filter(g => {
     const matchFilter = filter === 'All' || g.status === filter
@@ -22,7 +23,10 @@ export function GearPage({ gear, navigate }: { gear: Gear[]; navigate: (p: Inven
   return (
     <div className="w-full">
       <div className="flex items-center justify-between mb-6">
-        <h1 style={headingStyle}>Gear Inventory</h1>
+        <div>
+          <h1 style={headingStyle}>Gear Inventory</h1>
+          <p className="text-sm text-text-s">{availableCount} of {gear.length} items available</p>
+        </div>
         <Btn
           onClick={() => navigate('add-gear')}
           variant="primary"

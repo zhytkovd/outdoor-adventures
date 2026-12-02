@@ -43,6 +43,7 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [gearItems, setGearItems] = useState<GearItem[]>([]);
   const [reservations, setReservations] = useState<Reservation[]>([]);
+  const [reservationLoad, setReservationLoad] = useState<'loading' | 'ready' | 'unavailable'>('loading');
   const [nextResNum, setNextResNum] = useState(101);
   const [toast, setToast] = useState<string | null>(null);
   const [showDropdown, setShowDropdown] = useState(false);
@@ -55,22 +56,26 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
     setTimeout(() => setToast(null), 3000);
   }, []);
 
+  const staffSessionId = mode === 'staff' ? userInfo?.userId : undefined;
+
   useEffect(() => {
     let active = true;
+    if (mode === 'staff' && !staffSessionId) return;
     async function loadInitialData() {
       const [itemsData, reservationsData] = await Promise.all([
         fetchGearItems(),
-        fetchReservations(),
+        fetchReservations({ throwOnError: mode === 'staff' }).catch(() => null),
       ]);
       if (!active) return;
       setGearItems(itemsData);
-      setReservations(reservationsData);
+      setReservations(reservationsData ?? []);
+      setReservationLoad(reservationsData === null ? 'unavailable' : 'ready');
     }
     loadInitialData();
     return () => {
       active = false;
     };
-  }, []);
+  }, [mode, staffSessionId]);
 
   // Staff portal: stay signed in after a page refresh.
   useEffect(() => {
@@ -83,6 +88,7 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
         if (account) {
           setUserInfo(staffAccountToUser(account));
           setRole('staff');
+          setInventory({ page: 'dashboard', id: null });
         }
         setCheckingSession(false);
       });
@@ -98,6 +104,7 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
     setUserInfo(user);
     if (mode === 'staff' && user.userType === 'oap') {
       setRole('staff');
+      setInventory({ page: 'dashboard', id: null });
     } else {
       setRole('user');
       setUserScreen(2);
@@ -128,6 +135,10 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
     setRole(homeRole);
     setInventory(null);
     setCart([]);
+    if (mode === 'staff') {
+      setReservations([]);
+      setReservationLoad('loading');
+    }
     setUserScreen(2);
     setShowDropdown(false);
     showToast(mode === 'staff' ? 'Logged out of the staff portal.' : 'Signed out.');
@@ -150,7 +161,7 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
             <div style={{ width: 36, height: 36, borderRadius: '50%', backgroundColor: C.pine, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
               <MountainIcon />
             </div>
-            <span style={{ fontSize: 16, fontWeight: 600, color: C.tp, letterSpacing: '-0.01em' }}>Outdoor Adventure</span>
+            <span style={{ fontSize: 16, fontWeight: 600, color: C.tp, letterSpacing: '-0.01em' }}>Outdoor Adventure Program</span>
             {mode === 'staff' && (
               <span style={{ fontSize: 11, backgroundColor: C.sage, color: C.pine, padding: '2px 8px', borderRadius: 999, fontWeight: 600 }}>
                 Staff Portal
@@ -229,7 +240,7 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
       {/* Main content */}
       <main style={{ flex: 1, maxWidth: inventoryPage ? undefined : 1200, minWidth: 0, width: '100%', margin: '0 auto', padding: '32px 16px 64px' }}>
         {isOAPStaff && (
-          <InventoryPanel page={inventoryPage ?? null} selectedId={inventory?.id ?? null} navigate={navigateInventory} />
+          <InventoryPanel page={inventoryPage ?? null} selectedId={inventory?.id ?? null} navigate={navigateInventory} reservations={reservations} reservationLoad={reservationLoad} openReservations={() => switchRole('staff')} />
         )}
         {inventoryPage ? null : !userInfo ? (
           mode === 'staff' ? (
@@ -275,8 +286,8 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
 
       {/* Footer */}
       <footer style={{ borderTop: `1px solid ${C.border}`, padding: '14px 32px', textAlign: 'center', fontSize: 13, color: C.td, backgroundColor: C.surface }}>
-        Berea College Outdoor Adventure (OAP)&nbsp;&nbsp;|&nbsp;&nbsp;Base Camp pickup&nbsp;&nbsp;|&nbsp;&nbsp;Questions?&nbsp;
-        <a href="mailto:outdoor@berea.edu" style={{ color: C.ts, textDecoration: 'none' }}>outdoor@berea.edu</a>
+        Berea College Outdoor Adventure Program (OAP)&nbsp;&nbsp;|&nbsp;&nbsp;Base Camp pickup&nbsp;&nbsp;|&nbsp;&nbsp;Questions?&nbsp;
+        <a href="mailto:outdooradventures@berea.edu" style={{ color: C.ts, textDecoration: 'none' }}>outdooradventures@berea.edu</a>
       </footer>
 
       {/* Toast */}

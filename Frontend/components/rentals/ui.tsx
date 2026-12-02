@@ -209,21 +209,16 @@ export function DateInput({
 }) {
   const today = new Date().toISOString().split('T')[0];
   return (
-    <div style={{ position: 'relative' }}>
-      <input
-        type="date"
-        min={min ?? today}
-        max={max}
-        value={value}
-        onChange={e => onChange(e.target.value)}
-        style={{ ...inputBase, paddingRight: 36, cursor: 'pointer' }}
-        onFocus={e => (e.currentTarget.style.borderColor = C.pine)}
-        onBlur={e => (e.currentTarget.style.borderColor = C.border)}
-      />
-      <span style={{ position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none', color: C.ts }}>
-        <CalendarIcon />
-      </span>
-    </div>
+    <input
+      type="date"
+      min={min ?? today}
+      max={max}
+      value={value}
+      onChange={e => onChange(e.target.value)}
+      style={inputBase}
+      onFocus={e => (e.currentTarget.style.borderColor = C.pine)}
+      onBlur={e => (e.currentTarget.style.borderColor = C.border)}
+    />
   );
 }
 
@@ -390,9 +385,6 @@ export function XIcon({ size = 16 }: { size?: number }) {
 }
 export function SearchIcon() {
   return <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="7" cy="7" r="4.5" stroke="currentColor" strokeWidth="1.5"/><path d="M10.5 10.5l2.5 2.5" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>;
-}
-export function CalendarIcon() {
-  return <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.5"/><path d="M5 2v2M11 2v2M2 7h12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>;
 }
 export function EyeIcon() {
   return <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><ellipse cx="8" cy="8" rx="6" ry="4" stroke="currentColor" strokeWidth="1.5"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/></svg>;

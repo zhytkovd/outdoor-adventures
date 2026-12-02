@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react'
 import { Btn, Card, DateInput, Field, SelectInput, Textarea, TextInput } from '@/components/rentals/ui'
+import { GearAppearanceFields, purchasePriceError } from './GearAppearanceFields'
 import { headingStyle } from '../InventoryUi'
 import type { AccessLevel, Gear, GearStatus, InventoryPage } from '../types'
 
 export function AddGearPage({ navigate, onAdd }: { navigate: (p: InventoryPage, id?: number) => void; onAdd: (g: Omit<Gear, 'id'>) => void }) {
   const [form, setForm] = useState({
-    name: '', category: '', subcategory: '', size: '', purchaseDate: '',
+    name: '', category: '', subcategory: '', size: '', purchaseDate: '', illustrationType: '',
     condition: 'Good', status: 'Available' as GearStatus, description: '', access: 'Everyone' as AccessLevel
   })
+  const [price, setPrice] = useState('')
   const [success, setSuccess] = useState(false)
 
   useEffect(() => {
@@ -17,8 +19,8 @@ export function AddGearPage({ navigate, onAdd }: { navigate: (p: InventoryPage, 
   }, [success, navigate])
 
   const handleSubmit = () => {
-    if (!form.name || !form.category) return
-    onAdd({ ...form, status: form.status as GearStatus })
+    if (!form.name || !form.category || purchasePriceError(price)) return
+    onAdd({ ...form, purchasePrice: price.trim() ? Number(price) : undefined })
     setSuccess(true)
   }
 
@@ -88,7 +90,11 @@ export function AddGearPage({ navigate, onAdd }: { navigate: (p: InventoryPage, 
           <Field label="Condition">
             <SelectInput
               value={form.condition}
-              onChange={value => setForm({ ...form, condition: value })}
+              onChange={condition => setForm({
+                ...form,
+                condition,
+                status: condition === 'Needs Repair' && form.status === 'Available' ? 'Maintenance' : form.status,
+              })}
               options={['Excellent', 'Good', 'Fair', 'Needs Repair'].map(value => ({ label: value, value }))}
             />
           </Field>
@@ -96,10 +102,16 @@ export function AddGearPage({ navigate, onAdd }: { navigate: (p: InventoryPage, 
             <SelectInput
               value={form.status}
               onChange={value => setForm({ ...form, status: value as GearStatus })}
-              options={['Available', 'Maintenance', 'Inactive'].map(value => ({ label: value, value }))}
+              options={[...(form.condition === 'Needs Repair' ? [] : ['Available']), 'Maintenance', 'Inactive'].map(value => ({ label: value, value }))}
             />
           </Field>
         </div>
+        <GearAppearanceFields
+          price={price}
+          illustration={form.illustrationType ?? ''}
+          onPriceChange={setPrice}
+          onIllustrationChange={illustrationType => setForm({ ...form, illustrationType })}
+        />
         <Field label="Description">
           <Textarea
             placeholder="Enter details about the gear..."
