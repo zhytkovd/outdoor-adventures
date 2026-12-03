@@ -8,13 +8,19 @@ export function isSmtpConfigured() {
   return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
 }
 
+const SAFE_EMAIL_REGEX = /^[^\s<>@,;:"()[\]\\]+@[^\s<>@,;:"()[\]\\]+\.[^\s<>@,;:"()[\]\\]+$/;
+
 function sanitizeHeader(value) {
-  return String(value || '').replace(/[\r\n]+/g, ' ').trim();
+  return String(value || '').replace(/[\r\n\0]+/g, ' ').trim();
 }
 
 function extractAddress(from) {
   const match = /<([^>]+)>/.exec(from);
   return (match ? match[1] : from).trim();
+}
+
+function isSafeEmailAddress(addr) {
+  return typeof addr === 'string' && addr.length <= 254 && SAFE_EMAIL_REGEX.test(addr);
 }
 
 function dotStuff(text) {
@@ -102,7 +108,7 @@ async function sendCommand(socket, reader, cmd, expectedCodes) {
  */
 export async function sendRentalEmail({ to, subject, text, replyTo = OAP_CONTACT_EMAIL }) {
   const recipient = sanitizeHeader(to);
-  if (!recipient || !recipient.includes('@')) {
+  if (!isSafeEmailAddress(recipient)) {
     return { sent: false, configured: isSmtpConfigured(), error: 'Valid recipient email is required.' };
   }
 
@@ -122,6 +128,12 @@ export async function sendRentalEmail({ to, subject, text, replyTo = OAP_CONTACT
     process.env.SMTP_FROM || `${OAP_PROGRAM_NAME} <${OAP_CONTACT_EMAIL}>`
   );
   const fromAddress = extractAddress(fromHeader);
+  if (!isSafeEmailAddress(fromAddress)) {
+    return { sent: false, configured: true, error: 'Invalid server SMTP_FROM email address.' };
+  }
+  const safeReplyTo = isSafeEmailAddress(sanitizeHeader(replyTo))
+    ? sanitizeHeader(replyTo)
+    : OAP_CONTACT_EMAIL;
   const implicitTls = process.env.SMTP_SECURE === 'true' || port === 465;
 
   let socket;
@@ -172,7 +184,7 @@ export async function sendRentalEmail({ to, subject, text, replyTo = OAP_CONTACT
     const message = [
       `From: ${fromHeader}`,
       `To: ${recipient}`,
-      `Reply-To: ${sanitizeHeader(replyTo)}`,
+      `Reply-To: ${safeReplyTo}`,
       `Subject: ${sanitizeHeader(subject)}`,
       `Date: ${new Date().toUTCString()}`,
       'MIME-Version: 1.0',
