@@ -27,6 +27,18 @@ const API_TO_DB_STATUS = {
   Cancelled: 'cancelled',
 };
 
+const BEREA_EMAIL_REGEX = /^[a-z0-9._%+-]+@berea\.edu$/i;
+const MAX_RENTAL_DAYS = 14;
+const ALLOWED_STAFF_INITIAL_STATUSES = new Set(['pending', 'approved', 'checked_out']);
+const ALLOWED_STATUS_TRANSITIONS = {
+  pending: new Set(['pending', 'approved', 'denied', 'cancelled']),
+  approved: new Set(['approved', 'checked_out', 'denied', 'cancelled']),
+  checked_out: new Set(['checked_out', 'returned']),
+  returned: new Set(['returned']),
+  denied: new Set(['denied']),
+  cancelled: new Set(['cancelled']),
+};
+
 export class RentalError extends Error {
   constructor(message, status = 400) {
     super(message);
@@ -116,6 +128,12 @@ function combineDateTimeSql(dateStr, timeStr, fallbackTime) {
     ? String(timeStr).trim()
     : fallbackTime;
   return `${cleanDate} ${cleanTime}:00`;
+}
+
+function diffCalendarDays(startDateStr, endDateStr) {
+  const [sy, sm, sd] = startDateStr.slice(0, 10).split('-').map(Number);
+  const [ey, em, ed] = endDateStr.slice(0, 10).split('-').map(Number);
+  return Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86_400_000);
 }
 
 async function resolveValidStaffUsername(conn, candidate) {
@@ -314,12 +332,134 @@ export async function getReservationById(id, db = pool) {
   return mapReservationRow(resRows[0], itemRows, histRows);
 }
 
-export async function createReservationInDb(payload, staffAccount = null) {
-  const user = payload.user || {};
+export async function getReservationsByUser(bNumber, db = pool) {
+  const cleanBNumber = String(bNumber || '').trim().toUpperCase();
+  if (!/^B\d{8}$/.test(cleanBNumber)) return [];
+
+  const [resRows] = await db.query(
+    `SELECT
+      r.reservation_id, r.user_id, r.staff_id, r.reservation_date,
+      r.checkout_date, r.checkin_date, r.pickup_delivery, r.status, r.notes,
+      u.name AS user_name, u.email AS user_email, u.role AS user_role
+     FROM reservations r
+     JOIN users u ON u.bnumber = r.user_id
+     WHERE r.user_id = ?
+     ORDER BY r.reservation_id DESC`,
+    [cleanBNumber]
+  );
+
+  if (resRows.length === 0) return [];
+
+  const ids = resRows.map(r => r.reservation_id);
+  const idStrings = ids.map(String);
+
+  const [[itemRows], [histRows]] = await Promise.all([
+    db.query(
+      `SELECT
+        ri.reservation_item_id, ri.reservation_id, ri.gear_id, ri.set_id, ri.quantity,
+        g.name AS gear_name, s.name AS set_name
+       FROM reservation_items ri
+       LEFT JOIN gear g ON g.gear_id = ri.gear_id
+       LEFT JOIN gear_sets s ON s.set_id = ri.set_id
+       WHERE ri.reservation_id IN (?)
+       ORDER BY ri.reservation_item_id ASC`,
+      [ids]
+    ),
+    db.query(
+      `SELECT edit_id, staff_id, entity_id, action, notes, edit_date
+       FROM edit_history
+       WHERE entity_type = 'reservation' AND entity_id IN (?)
+       ORDER BY edit_date ASC, edit_id ASC`,
+      [idStrings]
+    ),
+  ]);
+
+  const itemsByRes = new Map();
+  for (const row of itemRows) {
+    if (!itemsByRes.has(row.reservation_id)) itemsByRes.set(row.reservation_id, []);
+    itemsByRes.get(row.reservation_id).push(row);
+  }
+
+  const histByRes = new Map();
+  for (const row of histRows) {
+    const key = String(row.entity_id);
+    if (!histByRes.has(key)) histByRes.set(key, []);
+    histByRes.get(key).push(row);
+  }
+
+  return resRows.map(r =>
+    mapReservationRow(
+      r,
+      itemsByRes.get(r.reservation_id) || [],
+      histByRes.get(String(r.reservation_id)) || []
+    )
+  );
+}
+
+/**
+ * Privacy-safe public status lookup by Reservation ID (e.g., R001).
+ * Strips all requester PII (name, B#, email, delivery location, notes, staff ID).
+ */
+export async function getPublicReservationLookup(id, db = pool) {
+  const numericId = parseReservationId(id);
+  if (!numericId) return null;
+
+  const [[resRows], [itemRows]] = await Promise.all([
+    db.query(
+      `SELECT
+        reservation_id, reservation_date, checkout_date, checkin_date,
+        pickup_delivery, status, notes
+       FROM reservations
+       WHERE reservation_id = ?`,
+      [numericId]
+    ),
+    db.query(
+      `SELECT gear_id, set_id, quantity
+       FROM reservation_items
+       WHERE reservation_id = ?
+       ORDER BY reservation_item_id ASC`,
+      [numericId]
+    ),
+  ]);
+
+  if (!resRows.length) return null;
+  const row = resRows[0];
+  const { meta } = parseNotesField(row.notes);
+  const checkout = splitDateTime(row.checkout_date, '09:00');
+  const checkin = splitDateTime(row.checkin_date, '17:00');
+  const submitted = splitDateTime(row.reservation_date, '00:00');
+  const totalGearCount = itemRows.reduce((sum, ri) => sum + Number(ri.quantity || 0), 0);
+  const lineCount = itemRows.length;
+
+  return {
+    id: formatReservationId(row.reservation_id),
+    status: statusToApi(row.status),
+    submittedAt: submitted.date,
+    pickupDate: checkout.date || '—',
+    pickupTime: checkout.time,
+    returnDate: checkin.date || '—',
+    returnTime: checkin.time,
+    checkoutDate:
+      meta.actualCheckoutDate ||
+      (row.status === 'checked_out' || row.status === 'returned' ? checkout.date : undefined),
+    checkinDate: meta.actualCheckinDate || (row.status === 'returned' ? checkin.date : undefined),
+    fulfillment: row.pickup_delivery === 'delivery' ? 'Delivery' : 'Pickup',
+    totalGearCount,
+    itemSummaryText: `${totalGearCount} gear unit${totalGearCount !== 1 ? 's' : ''} (${lineCount} line item${lineCount !== 1 ? 's' : ''})`,
+  };
+}
+
+export async function createReservationInDb(payload, staffAccount = null, renterAccount = null) {
+  const isStaffManual = Boolean(staffAccount);
+  if (!isStaffManual && !renterAccount) {
+    throw new RentalError('Please sign in before creating a reservation.', 401);
+  }
+
+  const user = isStaffManual ? (payload.user || {}) : renterAccount;
   const bNumber = String(user.bNumber || '').trim().toUpperCase();
   const email = String(user.email || '').trim().toLowerCase();
   const name = String(user.name || user.fullName || '').trim();
-  const requestedRole = ['student', 'faculty', 'staff', 'oap'].includes(user.userType)
+  const requestedRole = ['student', 'faculty', 'staff'].includes(user.userType)
     ? user.userType
     : 'student';
   const items = Array.isArray(payload.items) ? payload.items : [];
@@ -327,7 +467,7 @@ export async function createReservationInDb(payload, staffAccount = null) {
   if (!/^B\d{8}$/.test(bNumber)) {
     throw new RentalError('Valid B# is required (format: B followed by 8 digits).', 400);
   }
-  if (!email || !email.endsWith('@berea.edu')) {
+  if (!email || !BEREA_EMAIL_REGEX.test(email)) {
     throw new RentalError('A valid @berea.edu email address is required.', 400);
   }
   if (!name) {
@@ -337,9 +477,30 @@ export async function createReservationInDb(payload, staffAccount = null) {
     throw new RentalError('At least one gear item is required.', 400);
   }
 
+  // Pre-parse requested item IDs so we can lock affected gear rows FOR UPDATE
+  const preParsed = items.map(item => {
+    const parsed = parseItemId(item.itemId);
+    if (!parsed) {
+      throw new RentalError(`Invalid item ID: ${item.itemId}`, 400);
+    }
+    const qty = Number(item.quantity);
+    if (!Number.isInteger(qty) || qty <= 0) {
+      throw new RentalError('Item quantity must be a positive integer.', 400);
+    }
+    return { item, parsed, qty };
+  });
+
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
+
+    // Only trust staff identity from the verified session cookie (never payload.staffId).
+    const validStaff = isStaffManual
+      ? await resolveValidStaffUsername(conn, staffAccount.username)
+      : null;
+    if (isStaffManual && !validStaff) {
+      throw new RentalError('Staff login required.', 401);
+    }
 
     // Upsert or validate renter
     const [[existingUser]] = await conn.query(
@@ -353,8 +514,8 @@ export async function createReservationInDb(payload, staffAccount = null) {
         throw new RentalError('This account has been deactivated and cannot reserve gear.', 403);
       }
       effectiveRole = existingUser.role;
-      // Keep name fresh if changed; avoid breaking email UNIQUE constraint.
-      if (name && name !== existingUser.name) {
+      // Only allow OAP staff manual bookings to update a renter's display name.
+      if (validStaff && name && name !== existingUser.name) {
         await conn.query(`UPDATE users SET name = ? WHERE bnumber = ?`, [name, bNumber]);
       }
     } else {
@@ -368,17 +529,15 @@ export async function createReservationInDb(payload, staffAccount = null) {
           409
         );
       }
-      const insertRole = requestedRole === 'oap' ? 'staff' : requestedRole;
-      effectiveRole = insertRole;
+      effectiveRole = requestedRole;
       await conn.query(
         `INSERT INTO users (bnumber, email, name, role, is_active) VALUES (?, ?, ?, ?, TRUE)`,
-        [bNumber, email, name, insertRole]
+        [bNumber, email, name, requestedRole]
       );
     }
 
-    // Validate live catalog items & availability (including combined individual + set demand per underlying gear_id)
-    const catalog = await getAllItems(conn);
-    const catalogById = new Map(catalog.map(i => [i.id, i]));
+    // Load set contents and lock every underlying gear row FOR UPDATE in sorted order
+    // to prevent concurrent reservations from overbooking shared stock.
     const [setItemRows] = await conn.query(`SELECT set_id, gear_id, quantity FROM set_items`);
     const partsBySet = new Map();
     for (const row of setItemRows) {
@@ -386,24 +545,48 @@ export async function createReservationInDb(payload, staffAccount = null) {
       partsBySet.get(row.set_id).push(row);
     }
 
+    const gearIdsToLock = new Set();
+    for (const { parsed } of preParsed) {
+      if (parsed.kind === 'gear') {
+        gearIdsToLock.add(parsed.dbId);
+      } else {
+        for (const p of partsBySet.get(parsed.dbId) || []) {
+          gearIdsToLock.add(p.gear_id);
+        }
+      }
+    }
+    const sortedGearIds = Array.from(gearIdsToLock).sort((a, b) => a - b);
+    if (sortedGearIds.length > 0) {
+      await conn.query(
+        `SELECT gear_id FROM gear WHERE gear_id IN (?) FOR UPDATE`,
+        [sortedGearIds]
+      );
+    }
+
+    // Validate live catalog items & availability (including combined individual + set demand per underlying gear_id)
+    const catalog = await getAllItems(conn, { includeHistory: false });
+    const catalogById = new Map(catalog.map(i => [i.id, i]));
+
     const requestedTotals = new Map();
     const underlyingGearDemand = new Map();
 
-    const parsedItems = items.map(item => {
-      const parsed = parseItemId(item.itemId);
-      if (!parsed) {
-        throw new RentalError(`Invalid item ID: ${item.itemId}`, 400);
-      }
-      const qty = Number(item.quantity);
-      if (!Number.isInteger(qty) || qty <= 0) {
-        throw new RentalError('Item quantity must be a positive integer.', 400);
-      }
+    const parsedItems = preParsed.map(({ item, parsed, qty }) => {
       const catalogItem = catalogById.get(item.itemId);
       if (!catalogItem) {
         throw new RentalError(`Item ${item.itemId} is no longer available.`, 404);
       }
-      if (catalogItem.facultyOnly && effectiveRole === 'student' && !staffAccount) {
+      if (catalogItem.facultyOnly && effectiveRole === 'student' && !validStaff) {
         throw new RentalError(`${catalogItem.name} is restricted to Faculty & Staff.`, 403);
+      }
+
+      const fulfillment = item.fulfillment === 'Delivery' ? 'Delivery' : 'Pickup';
+      if (fulfillment === 'Delivery' && effectiveRole === 'student' && !validStaff) {
+        throw new RentalError('Campus delivery is restricted to Faculty & Staff.', 403);
+      }
+      const deliveryLocation =
+        fulfillment === 'Delivery' ? String(item.deliveryLocation || '').trim() || undefined : undefined;
+      if (fulfillment === 'Delivery' && !deliveryLocation) {
+        throw new RentalError('Campus delivery location is required for delivery.', 400);
       }
 
       const nextRequested = (requestedTotals.get(item.itemId) || 0) + qty;
@@ -439,6 +622,12 @@ export async function createReservationInDb(payload, staffAccount = null) {
           400
         );
       }
+      if (diffCalendarDays(pickupSql, returnSql) > MAX_RENTAL_DAYS) {
+        throw new RentalError(
+          `Maximum rental period is ${MAX_RENTAL_DAYS} days for ${catalogItem.name}.`,
+          400
+        );
+      }
 
       return {
         ...item,
@@ -449,8 +638,8 @@ export async function createReservationInDb(payload, staffAccount = null) {
         returnSql,
         pickupTime: item.pickupTime || '09:00',
         returnTime: item.returnTime || '17:00',
-        fulfillment: item.fulfillment === 'Delivery' ? 'Delivery' : 'Pickup',
-        deliveryLocation: item.fulfillment === 'Delivery' ? String(item.deliveryLocation || '').trim() || undefined : undefined,
+        fulfillment,
+        deliveryLocation,
       };
     });
 
@@ -470,11 +659,14 @@ export async function createReservationInDb(payload, staffAccount = null) {
     const hasDelivery = parsedItems.some(i => i.fulfillment === 'Delivery');
     const firstDeliveryLoc = parsedItems.find(i => i.deliveryLocation)?.deliveryLocation;
 
-    const validStaff = await resolveValidStaffUsername(conn, staffAccount?.username || payload.staffId);
-    const initialDbStatus =
-      validStaff && payload.initialStatus && statusToDb(payload.initialStatus)
-        ? statusToDb(payload.initialStatus)
-        : 'pending';
+    let initialDbStatus = 'pending';
+    if (validStaff && payload.initialStatus) {
+      const requestedStatus = statusToDb(payload.initialStatus);
+      if (!requestedStatus || !ALLOWED_STAFF_INITIAL_STATUSES.has(requestedStatus)) {
+        throw new RentalError(`Invalid initial reservation status: ${payload.initialStatus}`, 400);
+      }
+      initialDbStatus = requestedStatus;
+    }
 
     const meta = {
       deliveryLocation: firstDeliveryLoc,
@@ -546,7 +738,10 @@ export async function createReservationInDb(payload, staffAccount = null) {
   }
 }
 
-export async function updateReservationInDb(id, body, staffAccount = null) {
+export async function updateReservationInDb(id, body, staffAccount) {
+  if (!staffAccount?.username) {
+    throw new RentalError('Staff login required.', 401);
+  }
   const numericId = parseReservationId(id);
   if (!numericId) {
     throw new RentalError(`Invalid reservation ID: ${id}`, 400);
@@ -555,6 +750,11 @@ export async function updateReservationInDb(id, body, staffAccount = null) {
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
+
+    const validStaff = await resolveValidStaffUsername(conn, staffAccount.username);
+    if (!validStaff) {
+      throw new RentalError('Staff login required.', 401);
+    }
 
     const [[existing]] = await conn.query(
       `SELECT * FROM reservations WHERE reservation_id = ? FOR UPDATE`,
@@ -570,17 +770,24 @@ export async function updateReservationInDb(id, body, staffAccount = null) {
       throw new RentalError(`Unsupported status: ${body.status}`, 400);
     }
 
-    const validStaff = await resolveValidStaffUsername(conn, staffAccount?.username || body.staffId);
-    const nextStaffId = validStaff || existing.staff_id;
+    const allowedNext = ALLOWED_STATUS_TRANSITIONS[existing.status];
+    if (allowedNext && !allowedNext.has(nextDbStatus)) {
+      throw new RentalError(
+        `Cannot transition reservation from ${statusToApi(existing.status)} to ${statusToApi(nextDbStatus)}.`,
+        409
+      );
+    }
+
+    const nextStaffId = validStaff;
     const nextNotes = body.notes !== undefined ? String(body.notes) : existingNotes;
     const nextMeta = { ...existingMeta };
 
-    if (body.conditionNotes !== undefined) nextMeta.conditionNotes = body.conditionNotes;
+    if (body.conditionNotes !== undefined) nextMeta.conditionNotes = String(body.conditionNotes || '');
     if (body.returnCondition !== undefined) nextMeta.returnCondition = body.returnCondition;
     if (body.needsCleaning !== undefined) nextMeta.needsCleaning = Boolean(body.needsCleaning);
     if (body.denialReason !== undefined) nextMeta.denialReason = String(body.denialReason || '').trim();
-    if (body.checkoutDate) nextMeta.actualCheckoutDate = body.checkoutDate;
-    if (body.checkinDate) nextMeta.actualCheckinDate = body.checkinDate;
+    if (body.checkoutDate) nextMeta.actualCheckoutDate = String(body.checkoutDate).slice(0, 10);
+    if (body.checkinDate) nextMeta.actualCheckinDate = String(body.checkinDate).slice(0, 10);
 
     const fullNotes = serializeNotesField(nextNotes, nextMeta);
 
@@ -643,16 +850,27 @@ export async function updateReservationInDb(id, body, staffAccount = null) {
       }
     }
 
-    // Record audit history for OAP staff actions
-    if (validStaff) {
-      const action =
-        body.historyEntry?.action ||
-        (body.status ? `Ticket status set to ${statusToApi(nextDbStatus)}` : 'Updated reservation notes');
-      const histNote = body.denialReason
-        ? `Reason: ${body.denialReason}`
-        : body.conditionNotes || null;
-      await insertHistory(conn, validStaff, 'reservation', numericId, action, null, histNote);
+    // Record server-generated audit history for OAP staff actions (never trust client historyEntry).
+    let action;
+    if (nextDbStatus === 'checked_out' && existing.status !== 'checked_out') {
+      action = 'Checked Out gear';
+    } else if (nextDbStatus === 'returned' && existing.status !== 'returned') {
+      const flags = [
+        nextMeta.returnCondition || 'Good',
+        nextMeta.needsCleaning ? 'Needs Cleaning' : null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      action = `Checked In (${flags})`;
+    } else if (body.status && nextDbStatus !== existing.status) {
+      action = `Ticket status set to ${statusToApi(nextDbStatus)}`;
+    } else {
+      action = 'Updated reservation / condition notes';
     }
+    const histNote = body.denialReason
+      ? `Reason: ${String(body.denialReason).trim()}`
+      : body.conditionNotes || null;
+    await insertHistory(conn, validStaff, 'reservation', numericId, action, null, histNote);
 
     const updated = await getReservationById(numericId, conn);
     await conn.commit();
@@ -665,7 +883,54 @@ export async function updateReservationInDb(id, body, staffAccount = null) {
   }
 }
 
-export async function markGearReadyInDb(gearIdStr, staffAccount = null, fallbackStaffId = null) {
+/**
+ * Allows a signed-in renter to cancel their own Pending reservation.
+ * Never permits modifying another user's reservation or non-pending tickets.
+ */
+export async function cancelPendingReservationByRenter(id, renterAccount) {
+  if (!renterAccount?.bNumber) {
+    throw new RentalError('Renter sign-in required.', 401);
+  }
+  const numericId = parseReservationId(id);
+  if (!numericId) {
+    throw new RentalError(`Invalid reservation ID: ${id}`, 400);
+  }
+
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+
+    const [[existing]] = await conn.query(
+      `SELECT reservation_id, user_id, status FROM reservations WHERE reservation_id = ? FOR UPDATE`,
+      [numericId]
+    );
+    if (!existing || String(existing.user_id).toUpperCase() !== renterAccount.bNumber.toUpperCase()) {
+      throw new RentalError(`Reservation ${id} not found.`, 404);
+    }
+    if (existing.status !== 'pending') {
+      throw new RentalError('Only pending reservations can be cancelled by the renter.', 409);
+    }
+
+    await conn.query(
+      `UPDATE reservations SET status = 'cancelled' WHERE reservation_id = ?`,
+      [numericId]
+    );
+
+    const updated = await getReservationById(numericId, conn);
+    await conn.commit();
+    return updated;
+  } catch (error) {
+    await conn.rollback();
+    throw error;
+  } finally {
+    conn.release();
+  }
+}
+
+export async function markGearReadyInDb(gearIdStr, staffAccount) {
+  if (!staffAccount?.username) {
+    throw new RentalError('Staff login required.', 401);
+  }
   const parsed = parseItemId(gearIdStr);
   if (!parsed || parsed.kind !== 'gear') {
     throw new RentalError(`Invalid gear ID: ${gearIdStr}`, 400);
@@ -674,6 +939,11 @@ export async function markGearReadyInDb(gearIdStr, staffAccount = null, fallback
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
+
+    const validStaff = await resolveValidStaffUsername(conn, staffAccount.username);
+    if (!validStaff) {
+      throw new RentalError('Staff login required.', 401);
+    }
 
     const [[gearRow]] = await conn.query(
       `SELECT gear_id, maintenance_count FROM gear WHERE gear_id = ? FOR UPDATE`,
@@ -693,7 +963,6 @@ export async function markGearReadyInDb(gearIdStr, staffAccount = null, fallback
       [parsed.dbId]
     );
 
-    const validStaff = await resolveValidStaffUsername(conn, staffAccount?.username || fallbackStaffId);
     await insertHistory(
       conn,
       validStaff,

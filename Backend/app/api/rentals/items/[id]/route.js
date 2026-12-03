@@ -1,19 +1,20 @@
-import { getStaffAccount } from '../../../../../lib/staffAuth';
+import { requireStaff } from '../../../../../lib/staffAuth';
 import { markGearReadyInDb, RentalError } from '../../../../../lib/rentals/reservations';
 
 export const dynamic = 'force-dynamic';
 
 // PATCH /api/rentals/items/[id]
-// Marks flagged gear as cleaned/repaired and restores held maintenance_count
-// units back to available stock in `gear`.
+// Staff-only: marks flagged gear as cleaned/repaired and restores held
+// maintenance_count units back to available stock in `gear`.
 export async function PATCH(request, context) {
+  const { account: staffAccount, denied } = await requireStaff(request);
+  if (denied) return denied;
+
   try {
     const params = await Promise.resolve(context?.params || {});
     const gearId = decodeURIComponent(params.id || '');
-    const body = await request.json().catch(() => ({}));
-    const staffAccount = await getStaffAccount(request).catch(() => null);
 
-    const result = await markGearReadyInDb(gearId, staffAccount, body.staffId);
+    const result = await markGearReadyInDb(gearId, staffAccount);
     return Response.json(result);
   } catch (error) {
     if (error instanceof RentalError) {

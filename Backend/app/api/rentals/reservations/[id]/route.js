@@ -1,4 +1,4 @@
-import { getStaffAccount } from '../../../../../lib/staffAuth';
+import { requireStaff } from '../../../../../lib/staffAuth';
 import {
   updateReservationInDb,
   RentalError,
@@ -8,14 +8,16 @@ import { sendRentalEmail, buildDenialEmail } from '../../../../../lib/rentals/em
 export const dynamic = 'force-dynamic';
 
 // PATCH /api/rentals/reservations/[id]
-// Handles Approve, Deny (with optional denialReason + auto-email), Check Out,
+// Staff-only: handles Approve, Deny (with optional denialReason + auto-email), Check Out,
 // Check In (updating gear.maintenance_count / condition), and Notes edits.
 export async function PATCH(request, context) {
+  const { account: staffAccount, denied } = await requireStaff(request);
+  if (denied) return denied;
+
   try {
     const params = await Promise.resolve(context?.params || {});
     const reservationId = decodeURIComponent(params.id || '');
     const body = await request.json();
-    const staffAccount = await getStaffAccount(request).catch(() => null);
 
     const updated = await updateReservationInDb(reservationId, body, staffAccount);
 
@@ -34,7 +36,7 @@ export async function PATCH(request, context) {
 
     return Response.json({
       ...updated,
-      historyEntry: body.historyEntry || updated.editHistory[updated.editHistory.length - 1],
+      historyEntry: updated.editHistory[updated.editHistory.length - 1],
       emailResult,
     });
   } catch (error) {

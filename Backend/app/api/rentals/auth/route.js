@@ -1,10 +1,46 @@
+import { NextResponse } from 'next/server';
 import pool from '../../../../db';
+import {
+  RENTER_SESSION_COOKIE,
+  createRenterSessionToken,
+  getRenterSession,
+  renterSessionCookieOptions,
+} from '../../../../lib/rentals/renterAuth';
 
 export const dynamic = 'force-dynamic';
 
+const BEREA_EMAIL_REGEX = /^[a-z0-9._%+-]+@berea\.edu$/i;
+
+// GET /api/rentals/auth
+// Returns the currently signed-in renter session (if any).
+export async function GET(request) {
+  try {
+    const renter = await getRenterSession(request);
+    return NextResponse.json({
+      authenticated: Boolean(renter),
+      user: renter,
+    });
+  } catch (error) {
+    console.error('GET /api/rentals/auth failed:', error);
+    return NextResponse.json({ authenticated: false, user: null }, { status: 500 });
+  }
+}
+
+// DELETE /api/rentals/auth
+// Clears the renter session cookie on sign-out.
+export async function DELETE() {
+  const response = NextResponse.json({ ok: true });
+  response.cookies.set(RENTER_SESSION_COOKIE, '', {
+    ...renterSessionCookieOptions(),
+    maxAge: 0,
+  });
+  return response;
+}
+
 // POST /api/rentals/auth
-// Verifies renter identity, active status, and role against `users` table
-// (Backend/database/schema.sql). Creates a new renter record on first sign-in.
+// Verifies renter identity, active status, email match, and role against `users` table
+// (Backend/database/schema.sql). Creates a new renter record on first sign-in and
+// issues an HttpOnly signed renter session cookie.
 export async function POST(request) {
   try {
     const body = await request.json();
@@ -14,28 +50,28 @@ export async function POST(request) {
     const requestedRole = String(body.userType || 'student').trim().toLowerCase();
 
     if (!/^B\d{8}$/.test(bNumber)) {
-      return Response.json(
+      return NextResponse.json(
         { error: 'B# must be B followed by 8 digits (e.g. B01234567).' },
         { status: 400 }
       );
     }
-    if (!email || !email.endsWith('@berea.edu') || email.length <= '@berea.edu'.length) {
-      return Response.json(
+    if (!email || !BEREA_EMAIL_REGEX.test(email)) {
+      return NextResponse.json(
         { error: 'A valid @berea.edu email address is required.' },
         { status: 400 }
       );
     }
     if (!fullName) {
-      return Response.json({ error: 'Full name is required.' }, { status: 400 });
+      return NextResponse.json({ error: 'Full name is required.' }, { status: 400 });
     }
     if (requestedRole === 'oap') {
-      return Response.json(
+      return NextResponse.json(
         { error: 'OAP staff must sign in through the Staff Portal (/staff).' },
         { status: 403 }
       );
     }
     if (!['student', 'faculty', 'staff'].includes(requestedRole)) {
-      return Response.json({ error: 'Invalid role selected.' }, { status: 400 });
+      return NextResponse.json({ error: 'Invalid role selected.' }, { status: 400 });
     }
 
     const [rows] = await pool.query(
@@ -46,26 +82,39 @@ export async function POST(request) {
     if (rows.length > 0) {
       const dbUser = rows[0];
       if (!dbUser.is_active) {
-        return Response.json(
+        return NextResponse.json(
           { error: 'Your account has been deactivated. Contact outdooradventures@berea.edu for help.' },
           { status: 403 }
         );
       }
 
+      if (String(dbUser.email || '').trim().toLowerCase() !== email) {
+        return NextResponse.json(
+          { error: 'B# and @berea.edu email do not match our records.' },
+          { status: 401 }
+        );
+      }
+
       if ((requestedRole === 'faculty' || requestedRole === 'staff') && dbUser.role === 'student') {
-        return Response.json(
+        return NextResponse.json(
           { error: 'Your B# is registered as a student and is not authorized for Faculty/Staff access.' },
           { status: 403 }
         );
       }
 
-      return Response.json({
+      const response = NextResponse.json({
         userId: `U-${dbUser.bnumber.replace(/^B/i, '')}`,
         bNumber: dbUser.bnumber,
         email: dbUser.email,
         fullName: dbUser.name,
         userType: dbUser.role,
       });
+      response.cookies.set(
+        RENTER_SESSION_COOKIE,
+        createRenterSessionToken(dbUser.bnumber, dbUser.email),
+        renterSessionCookieOptions()
+      );
+      return response;
     }
 
     // Check if email already exists under a different B#
@@ -74,7 +123,7 @@ export async function POST(request) {
       [email]
     );
     if (emailRows.length > 0) {
-      return Response.json(
+      return NextResponse.json(
         { error: 'This @berea.edu email is already associated with a different B#.' },
         { status: 409 }
       );
@@ -85,16 +134,22 @@ export async function POST(request) {
       [bNumber, email, fullName, requestedRole]
     );
 
-    return Response.json({
+    const response = NextResponse.json({
       userId: `U-${bNumber.replace(/^B/i, '')}`,
       bNumber,
       email,
       fullName,
       userType: requestedRole,
     });
+    response.cookies.set(
+      RENTER_SESSION_COOKIE,
+      createRenterSessionToken(bNumber, email),
+      renterSessionCookieOptions()
+    );
+    return response;
   } catch (error) {
     console.error('POST /api/rentals/auth failed:', error);
-    return Response.json(
+    return NextResponse.json(
       { error: 'Could not verify credentials against the database.' },
       { status: 500 }
     );

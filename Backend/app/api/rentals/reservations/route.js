@@ -1,4 +1,5 @@
-import { getStaffAccount } from '../../../../lib/staffAuth';
+import { requireStaff } from '../../../../lib/staffAuth';
+import { requireRenter } from '../../../../lib/rentals/renterAuth';
 import {
   getAllReservations,
   createReservationInDb,
@@ -9,7 +10,13 @@ import { sendRentalEmail, buildReceiptEmail } from '../../../../lib/rentals/emai
 export const dynamic = 'force-dynamic';
 
 // GET /api/rentals/reservations
-export async function GET() {
+// Staff-only: returns all reservations with full renter details.
+// Renters should use GET /api/rentals/reservations/mine (their own) or
+// GET /api/rentals/reservations/lookup?id=R001 (privacy-safe status lookup).
+export async function GET(request) {
+  const { denied } = await requireStaff(request);
+  if (denied) return denied;
+
   try {
     const reservations = await getAllReservations();
     return Response.json(reservations);
@@ -20,13 +27,29 @@ export async function GET() {
 }
 
 // POST /api/rentals/reservations
-// Creates a new reservation (either self-serve or OAP staff manual reservation)
+// Creates a new reservation (either renter self-serve or OAP staff manual reservation)
 // and immediately decrements available gear stock.
+// - Manual reservations (body.isManual === true) require a verified staff session cookie.
+// - Self-serve reservations require a verified renter session cookie and bind the
+//   reservation to that session's B#/email/role.
 export async function POST(request) {
   try {
     const body = await request.json();
-    const staffAccount = await getStaffAccount(request).catch(() => null);
-    const created = await createReservationInDb(body, staffAccount);
+
+    let staffAccount = null;
+    let renterAccount = null;
+
+    if (body.isManual === true) {
+      const { account, denied } = await requireStaff(request);
+      if (denied) return denied;
+      staffAccount = account;
+    } else {
+      const { renter, denied } = await requireRenter(request);
+      if (denied) return denied;
+      renterAccount = renter;
+    }
+
+    const created = await createReservationInDb(body, staffAccount, renterAccount);
 
     let emailResult = null;
     if (body.sendEmail !== false && created?.user?.email) {

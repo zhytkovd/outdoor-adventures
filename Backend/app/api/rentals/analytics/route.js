@@ -1,10 +1,14 @@
+import { requireStaff } from '../../../../lib/staffAuth';
 import { getRentalUserAnalytics, RentalError } from '../../../../lib/rentals/reservations';
 
 export const dynamic = 'force-dynamic';
 
 // GET /api/rentals/analytics?start=YYYY-MM-DD&end=YYYY-MM-DD
-// Returns active renter metrics and unique renters count for a chosen date window.
+// Staff-only: returns active renter metrics and unique renters count for a chosen date window.
 export async function GET(request) {
+  const { denied } = await requireStaff(request);
+  if (denied) return denied;
+
   try {
     const { searchParams } = new URL(request.url);
     const startDate = searchParams.get('start') || null;

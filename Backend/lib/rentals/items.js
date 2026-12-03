@@ -143,8 +143,9 @@ async function fetchGearHistory(db) {
 }
 
 // `db` defaults to the shared pool; pass a single connection to run inside a
-// transaction (e.g. in tests).
-export async function getAllItems(db = pool) {
+// transaction (e.g. in tests). Set `includeHistory: false` for public catalog
+// callers so internal staff usernames and edit notes are not exposed.
+export async function getAllItems(db = pool, { includeHistory = true } = {}) {
   const [[gearRows], [setRows], [setItemRows], unitsInUse, history] = await Promise.all([
     db.query(`
       SELECT g.gear_id, g.name, g.description, g.category_id,
@@ -167,7 +168,7 @@ export async function getAllItems(db = pool) {
     `),
     db.query(`SELECT set_id, gear_id, quantity FROM set_items`),
     fetchUnitsInUse(db),
-    fetchGearHistory(db),
+    includeHistory ? fetchGearHistory(db) : Promise.resolve(new Map()),
   ]);
 
   const gearById = new Map();
