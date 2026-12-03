@@ -8,10 +8,9 @@ import {
   todayISO,
   getNextReservationId,
   createReservation,
-  updateReservationStatus,
+  cancelMyReservation,
   formatDateTimeShort,
   formatDateTimeFull,
-  sendEmailViaBackend,
   buildMailtoHref,
   buildReceiptEmailDraft,
   OAP_CONTACT_EMAIL,
@@ -872,10 +871,9 @@ function Screen5({
   onMakeAnother: () => void;
   showToast: (msg: string) => void;
 }) {
-  const [sendingEmail, setSendingEmail] = useState(false);
-  const [emailSentStatus, setEmailSentStatus] = useState<string | null>(
-    reservation.emailResult?.sent ? `Confirmation email automatically sent to ${reservation.user.email}.` : null
-  );
+  const emailSentStatus = reservation.emailResult?.sent
+    ? `Confirmation email automatically sent to ${reservation.user.email}.`
+    : null;
 
   const fulfillmentSummary = summarizeFulfillment(reservation.items);
   const earliestItem = reservation.items.length > 0
@@ -887,33 +885,17 @@ function Screen5({
 
   const draft = buildReceiptEmailDraft(reservation);
 
-  const handleEmailReceipt = async () => {
+  const handleEmailReceipt = () => {
     if (!draft.to || !draft.to.includes('@')) {
       showToast('No email address is attached to this reservation. Use Copy or Print Receipt instead.');
       return;
     }
-    setSendingEmail(true);
-    try {
-      const result = await sendEmailViaBackend({
-        to: draft.to,
-        subject: draft.subject,
-        text: draft.text,
-      });
-      if (result.sent) {
-        setEmailSentStatus(`Receipt emailed to ${draft.to}.`);
-        showToast(`Receipt emailed to ${draft.to}.`);
-      } else {
-        // Fallback to pre-filled mailto: when SMTP isn't configured
-        window.location.href = buildMailtoHref({
-          to: draft.to,
-          subject: draft.subject,
-          body: draft.text,
-        });
-        showToast(`Opened pre-filled email receipt for ${draft.to}.`);
-      }
-    } finally {
-      setSendingEmail(false);
-    }
+    window.location.href = buildMailtoHref({
+      to: draft.to,
+      subject: draft.subject,
+      body: draft.text,
+    });
+    showToast(`Opened pre-filled email receipt for ${draft.to}.`);
   };
 
   const handleCopyReceipt = async () => {
@@ -980,8 +962,8 @@ function Screen5({
         />
 
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <Btn variant="primary" onClick={handleEmailReceipt} disabled={sendingEmail}>
-            <MailIcon size={14} /> {sendingEmail ? 'Sending…' : 'Email Receipt'}
+          <Btn variant="primary" onClick={handleEmailReceipt}>
+            <MailIcon size={14} /> Open Receipt in Email Client
           </Btn>
           <Btn variant="secondary" onClick={handleCopyReceipt}>Copy Receipt</Btn>
           <Btn variant="secondary" onClick={handlePrint}>Print Receipt</Btn>
@@ -1025,14 +1007,14 @@ export function UserFlow({
   const handleCancelMyReservation = async (id: string) => {
     const target = reservations.find(r => r.id === id);
     try {
-      const res = await updateReservationStatus(id, 'Denied', userInfo.bNumber, userInfo.fullName);
+      const res = await cancelMyReservation(id);
       setReservations(
         reservations.map(r =>
           r.id === id
             ? {
                 ...r,
                 status: res.status ?? 'Denied',
-                editHistory: [...r.editHistory, res.historyEntry],
+                editHistory: res.historyEntry ? [...r.editHistory, res.historyEntry] : r.editHistory,
               }
             : r
         )
@@ -1055,8 +1037,8 @@ export function UserFlow({
 
       refreshRentalData().catch(() => undefined);
       showToast(`Reservation #${id} cancelled and inventory restored.`);
-    } catch {
-      showToast(`Could not cancel reservation #${id}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : `Could not cancel reservation #${id}.`);
     }
   };
 

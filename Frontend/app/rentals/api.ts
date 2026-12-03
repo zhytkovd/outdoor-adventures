@@ -72,6 +72,13 @@ export async function verifyUserSignIn(payload: {
   };
 }
 
+/**
+ * Clear the renter session cookie on sign-out.
+ */
+export async function signOutRenter(): Promise<void> {
+  await fetch(`${API_BASE}/auth`, { method: 'DELETE' }).catch(() => undefined);
+}
+
 function formatLocalDate(d: Date): string {
   const y = d.getFullYear();
   const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -203,7 +210,36 @@ export function lookupReservationPublic(
   };
 }
 
-// ── Email helpers (SMTP + mailto fallback) ───────────────────────────────────
+/**
+ * Privacy-safe server-side lookup by Reservation # (GET /api/rentals/reservations/lookup?id=...).
+ * Never exposes requester PII (name, B#, email, delivery location).
+ * Falls back to local lookup only if the backend cannot be reached.
+ */
+export async function lookupReservationById(
+  queryId: string,
+  fallbackReservations: Reservation[] = []
+): Promise<PublicReservationLookup | null> {
+  const cleanId = queryId.trim().toUpperCase();
+  if (!cleanId) return null;
+
+  try {
+    const res = await fetch(
+      `${API_BASE}/reservations/lookup?id=${encodeURIComponent(cleanId)}`,
+      { cache: 'no-store' }
+    );
+    if (res.status === 400 || res.status === 404) {
+      return null;
+    }
+    if (res.ok) {
+      return await res.json();
+    }
+  } catch {
+    // Offline fallback below
+  }
+  return lookupReservationPublic(cleanId, fallbackReservations);
+}
+
+// ── Email helpers (mailto drafts; server-built emails send automatically on submit/deny) ──
 
 export function buildMailtoHref(params: { to: string; subject: string; body: string }): string {
   const subject = encodeURIComponent(params.subject);
@@ -299,36 +335,6 @@ export function buildStudentContactEmailDraft(reservation: Reservation): { to: s
   };
 }
 
-export async function sendEmailViaBackend(payload: {
-  to: string;
-  subject: string;
-  text: string;
-  replyTo?: string;
-}): Promise<EmailSendResult> {
-  try {
-    const res = await fetch(`${API_BASE}/email`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        ...payload,
-        replyTo: payload.replyTo || OAP_CONTACT_EMAIL,
-      }),
-    });
-    const data = await res.json().catch(() => ({}));
-    return {
-      sent: Boolean(data.sent),
-      configured: Boolean(data.configured),
-      error: typeof data.error === 'string' ? data.error : undefined,
-    };
-  } catch {
-    return {
-      sent: false,
-      configured: false,
-      error: 'Could not reach the backend email endpoint.',
-    };
-  }
-}
-
 /**
  * Fetch equipment catalog and availability from the database via Rentals API.
  * Returns an empty array if the backend database API is not running or has no items yet.
@@ -345,16 +351,17 @@ export async function fetchGearItems(): Promise<GearItem[]> {
 
 /**
  * Create a new gear item or set in the database via Rentals/Inventory API.
+ * Staff identity is derived from the server session cookie, never sent in the body.
  */
 export async function createGearItemInDb(
   item: GearItem,
-  staffId: string
+  _staffId?: string
 ): Promise<GearItem> {
   try {
     const res = await fetch(`${API_BASE}/items`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...item, staffId }),
+      body: JSON.stringify(item),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
@@ -365,16 +372,17 @@ export async function createGearItemInDb(
 
 /**
  * Update an existing gear item's logistics/details in the database.
+ * Staff identity is derived from the server session cookie, never sent in the body.
  */
 export async function updateGearItemInDb(
   item: GearItem,
-  staffId: string
+  _staffId?: string
 ): Promise<GearItem> {
   try {
     const res = await fetch(`${API_BASE}/items/${encodeURIComponent(item.id)}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...item, staffId }),
+      body: JSON.stringify(item),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
@@ -385,16 +393,15 @@ export async function updateGearItemInDb(
 
 /**
  * Delete a gear item from the database.
+ * Staff identity is derived from the server session cookie, never sent in the body.
  */
 export async function deleteGearItemFromDb(
   gearId: string,
-  staffId: string
+  _staffId?: string
 ): Promise<{ gearId: string }> {
   try {
     const res = await fetch(`${API_BASE}/items/${encodeURIComponent(gearId)}`, {
       method: 'DELETE',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ staffId }),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
@@ -404,8 +411,8 @@ export async function deleteGearItemFromDb(
 }
 
 /**
- * Fetch all reservations from the database via Rentals API.
- * Returns an empty array if the backend database API is not running or has no reservations yet.
+ * Staff-only: fetch all reservations from the database via GET /api/rentals/reservations.
+ * Requires a valid staff session cookie.
  */
 export async function fetchReservations(): Promise<Reservation[]> {
   try {
@@ -418,35 +425,50 @@ export async function fetchReservations(): Promise<Reservation[]> {
 }
 
 /**
- * Submit a new equipment reservation (self-serve or OAP manual) to the database.
+ * Renter-only: fetch only the signed-in renter's own reservations via
+ * GET /api/rentals/reservations/mine.
+ */
+export async function fetchMyReservations(): Promise<Reservation[]> {
+  try {
+    const res = await fetch(`${API_BASE}/reservations/mine`, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.json();
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Submit a new equipment reservation (self-serve or OAP staff manual) to the database.
+ * Staff and renter identity are verified from HttpOnly session cookies (no staffId sent).
  */
 export async function createReservation(
   payload: CreateReservationPayload,
   fallbackId: string
 ): Promise<Reservation> {
   const submittedAt = todayISO();
-  const initialStatus: ReservationStatus = payload.initialStatus || 'Pending';
-  const initialHistory: EditHistoryEntry = {
-    timestamp: nowTimestamp(),
-    staffId: payload.staffId || payload.user.bNumber,
-    staffName: payload.staffId || payload.user.name,
-    action: payload.staffId
-      ? `Manual reservation created (${initialStatus})`
-      : 'Reservation submitted (Pending)',
-  };
+  const initialStatus: ReservationStatus = payload.isManual
+    ? payload.initialStatus || 'Approved'
+    : 'Pending';
 
   let res: Response;
   try {
     res = await fetch(`${API_BASE}/reservations`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...payload, submittedAt, editHistory: [initialHistory] }),
+      body: JSON.stringify({
+        user: payload.user,
+        items: payload.items,
+        notes: payload.notes,
+        initialStatus: payload.isManual ? payload.initialStatus : undefined,
+        isManual: Boolean(payload.isManual),
+        sendEmail: payload.sendEmail,
+      }),
     });
   } catch {
     return {
       id: fallbackId,
       userId: payload.user.userId,
-      staffId: payload.staffId,
       user: payload.user,
       items: payload.items,
       status: initialStatus,
@@ -454,105 +476,91 @@ export async function createReservation(
       conditionNotes: '',
       submittedAt,
       checkoutDate: initialStatus === 'Checked Out' ? todayISO() : undefined,
-      editHistory: [initialHistory],
+      editHistory: [
+        {
+          timestamp: nowTimestamp(),
+          staffId: payload.user.bNumber,
+          staffName: payload.user.name,
+          action: `Reservation submitted (${initialStatus})`,
+        },
+      ],
       emailResult: { sent: false, configured: false },
     };
   }
 
-  if (res.status === 400 || res.status === 403 || res.status === 404 || res.status === 409) {
+  if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
-    throw new Error(errData.error || 'Could not create reservation.');
+    throw new Error(errData.error || `Could not create reservation (HTTP ${res.status}).`);
   }
 
-  if (res.ok) {
-    return await res.json();
-  }
-
-  return {
-    id: fallbackId,
-    userId: payload.user.userId,
-    staffId: payload.staffId,
-    user: payload.user,
-    items: payload.items,
-    status: initialStatus,
-    notes: payload.notes,
-    conditionNotes: '',
-    submittedAt,
-    checkoutDate: initialStatus === 'Checked Out' ? todayISO() : undefined,
-    editHistory: [initialHistory],
-    emailResult: { sent: false, configured: false },
-  };
+  return await res.json();
 }
 
 /**
- * Update a reservation's status (Approve, Deny, Check Out) in the database.
+ * Renter-only: cancel the signed-in renter's own Pending reservation via
+ * POST /api/rentals/reservations/:id/cancel.
+ */
+export async function cancelMyReservation(id: string): Promise<{
+  id: string;
+  status: ReservationStatus;
+  historyEntry?: EditHistoryEntry;
+}> {
+  const res = await fetch(`${API_BASE}/reservations/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(typeof data.error === 'string' ? data.error : `Could not cancel reservation (HTTP ${res.status}).`);
+  }
+  return data;
+}
+
+/**
+ * Staff-only: update a reservation's status (Approve, Deny, Check Out) in the database.
+ * Staff identity is verified from the session cookie (never sent in the request body).
  */
 export async function updateReservationStatus(
   id: string,
   status: ReservationStatus,
-  staffId: string,
-  staffName: string,
   options?: { denialReason?: string; sendEmail?: boolean }
 ): Promise<{
   id: string;
   status: ReservationStatus;
-  staffId: string;
+  staffId?: string;
   checkoutDate?: string;
   denialReason?: string;
-  historyEntry: EditHistoryEntry;
+  historyEntry?: EditHistoryEntry;
   emailResult?: EmailSendResult | null;
 }> {
   const checkoutDate = status === 'Checked Out' ? todayISO() : undefined;
-  const action =
-    status === 'Checked Out'
-      ? 'Checked Out gear'
-      : `Ticket status set to ${status}`;
 
-  const historyEntry: EditHistoryEntry = {
-    timestamp: nowTimestamp(),
-    staffId,
-    staffName,
-    action,
-  };
-
-  try {
-    const res = await fetch(`${API_BASE}/reservations/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        status,
-        staffId,
-        checkoutDate,
-        denialReason: options?.denialReason,
-        sendEmail: options?.sendEmail,
-        historyEntry,
-      }),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
-  } catch {
-    return {
-      id,
+  const res = await fetch(`${API_BASE}/reservations/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
       status,
-      staffId,
       checkoutDate,
       denialReason: options?.denialReason,
-      historyEntry,
-      emailResult: options?.sendEmail ? { sent: false, configured: false } : null,
-    };
+      sendEmail: options?.sendEmail,
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(typeof data.error === 'string' ? data.error : `Failed to update reservation (HTTP ${res.status}).`);
   }
+  return data;
 }
 
 /**
- * Record item check-in / return with condition, cleaning flag, and notes in the database.
+ * Staff-only: record item check-in / return with condition, cleaning flag, and notes.
+ * Staff identity is verified from the session cookie (never sent in the request body).
  */
 export async function checkInReservation(
   id: string,
   condition: GearCondition,
   needsCleaning: boolean,
-  notes: string,
-  staffId: string,
-  staffName: string
+  notes: string
 ): Promise<{
   id: string;
   status: ReservationStatus;
@@ -560,102 +568,78 @@ export async function checkInReservation(
   needsCleaning: boolean;
   conditionNotes: string;
   checkinDate: string;
-  staffId: string;
-  historyEntry: EditHistoryEntry;
+  staffId?: string;
+  historyEntry?: EditHistoryEntry;
 }> {
   const checkinDate = todayISO();
   const flags = [condition, needsCleaning ? 'Needs Cleaning' : null].filter(Boolean).join(' · ');
   const conditionNotes = `${flags}${notes ? ' — ' + notes : ''}`;
-  const historyEntry: EditHistoryEntry = {
-    timestamp: nowTimestamp(),
-    staffId,
-    staffName,
-    action: `Checked In (${flags})`,
-  };
 
-  try {
-    const res = await fetch(`${API_BASE}/reservations/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        status: 'Returned',
-        returnCondition: condition,
-        needsCleaning,
-        conditionNotes,
-        checkinDate,
-        staffId,
-        historyEntry,
-      }),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
-  } catch {
-    return {
-      id,
+  const res = await fetch(`${API_BASE}/reservations/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
       status: 'Returned',
       returnCondition: condition,
       needsCleaning,
       conditionNotes,
       checkinDate,
-      staffId,
-      historyEntry,
-    };
+    }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(typeof data.error === 'string' ? data.error : `Failed to check in reservation (HTTP ${res.status}).`);
   }
+  return data;
 }
 
 /**
- * Update staff/condition notes on a reservation in the database.
+ * Staff-only: update staff/condition notes on a reservation in the database.
+ * Staff identity is verified from the session cookie (never sent in the request body).
  */
 export async function updateReservationNotes(
   id: string,
   notes: string,
-  conditionNotes: string,
-  staffId: string,
-  staffName: string
+  conditionNotes: string
 ): Promise<{
   id: string;
   notes: string;
   conditionNotes: string;
-  historyEntry: EditHistoryEntry;
+  staffId?: string;
+  historyEntry?: EditHistoryEntry;
 }> {
-  const historyEntry: EditHistoryEntry = {
-    timestamp: nowTimestamp(),
-    staffId,
-    staffName,
-    action: 'Updated reservation / condition notes',
-  };
+  const res = await fetch(`${API_BASE}/reservations/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ notes, conditionNotes }),
+  });
 
-  try {
-    const res = await fetch(`${API_BASE}/reservations/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ notes, conditionNotes, staffId, historyEntry }),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
-  } catch {
-    return { id, notes, conditionNotes, historyEntry };
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(typeof data.error === 'string' ? data.error : `Failed to save reservation notes (HTTP ${res.status}).`);
   }
+  return data;
 }
 
 /**
- * Mark a flagged gear item as cleaned / repaired in the database so held units return to available stock.
+ * Staff-only: mark a flagged gear item as cleaned / repaired so held units return to available stock.
+ * Staff identity is verified from the session cookie (never sent in the request body).
  */
 export async function markGearReadyInDb(
-  gearId: string,
-  staffId: string
-): Promise<{ gearId: string }> {
-  try {
-    const res = await fetch(`${API_BASE}/items/${encodeURIComponent(gearId)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ condition: 'Good', needsCleaning: false, maintenanceCount: 0, staffId }),
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return await res.json();
-  } catch {
-    return { gearId };
+  gearId: string
+): Promise<{ gearId: string; restoredUnits?: number }> {
+  const res = await fetch(`${API_BASE}/items/${encodeURIComponent(gearId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ condition: 'Good', needsCleaning: false, maintenanceCount: 0 }),
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(typeof data.error === 'string' ? data.error : `Failed to restore gear item (HTTP ${res.status}).`);
   }
+  return data;
 }
 
 /**

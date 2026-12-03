@@ -7,6 +7,8 @@ import { roleLabel } from './types';
 import {
   fetchGearItems,
   fetchReservations,
+  fetchMyReservations,
+  signOutRenter,
   OAP_SHORT_NAME,
   OAP_PROGRAM_NAME,
   OAP_CONTACT_EMAIL,
@@ -59,31 +61,63 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
     setTimeout(() => setToast(null), 3000);
   }, []);
 
+  // Staff dashboards are only reachable from the staff portal.
+  const isOAPStaff = mode === 'staff' && userInfo?.userType === 'oap';
+  const signedInBNumber = userInfo?.bNumber ?? null;
+
   const refreshRentalData = useCallback(async () => {
-    const [itemsData, reservationsData] = await Promise.all([
-      fetchGearItems(),
-      fetchReservations(),
-    ]);
+    const itemsData = await fetchGearItems();
     if (itemsData.length > 0) setGearItems(itemsData);
-    if (reservationsData.length > 0) setReservations(reservationsData);
-  }, []);
+
+    if (isOAPStaff) {
+      const reservationsData = await fetchReservations();
+      setReservations(reservationsData);
+    } else if (mode === 'renter' && signedInBNumber) {
+      const myReservations = await fetchMyReservations();
+      setReservations(myReservations);
+    }
+  }, [isOAPStaff, mode, signedInBNumber]);
 
   useEffect(() => {
     let active = true;
-    async function loadInitialData() {
-      const [itemsData, reservationsData] = await Promise.all([
-        fetchGearItems(),
-        fetchReservations(),
-      ]);
+    async function loadInitialCatalog() {
+      const itemsData = await fetchGearItems();
       if (!active) return;
       setGearItems(itemsData);
-      setReservations(reservationsData);
     }
-    loadInitialData();
+    loadInitialCatalog();
     return () => {
       active = false;
     };
   }, []);
+
+  // Load reservations only after authentication:
+  // - OAP staff fetch the full list (and staff-visible gear history) via staff-only routes.
+  // - Renters fetch only their own reservations via GET /api/rentals/reservations/mine.
+  useEffect(() => {
+    let active = true;
+    async function loadRoleScopedData() {
+      if (isOAPStaff) {
+        const [itemsData, reservationsData] = await Promise.all([
+          fetchGearItems(),
+          fetchReservations(),
+        ]);
+        if (!active) return;
+        setGearItems(itemsData);
+        setReservations(reservationsData);
+      } else if (mode === 'renter' && signedInBNumber) {
+        const myReservations = await fetchMyReservations();
+        if (!active) return;
+        setReservations(myReservations);
+      } else {
+        setReservations([]);
+      }
+    }
+    loadRoleScopedData();
+    return () => {
+      active = false;
+    };
+  }, [isOAPStaff, mode, signedInBNumber]);
 
   // Staff portal: stay signed in after a page refresh.
   useEffect(() => {
@@ -103,9 +137,6 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
       active = false;
     };
   }, [mode]);
-
-  // Staff dashboards are only reachable from the staff portal.
-  const isOAPStaff = mode === 'staff' && userInfo?.userType === 'oap';
 
   const handleSignIn = (user: UserInfo) => {
     setUserInfo(user);
@@ -136,8 +167,13 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
   }, []);
 
   const handleSignOut = async () => {
-    if (mode === 'staff') await staffLogout();
+    if (mode === 'staff') {
+      await staffLogout();
+    } else {
+      await signOutRenter();
+    }
     setUserInfo(null);
+    setReservations([]);
     setRole(homeRole);
     setInventory(null);
     setCart([]);

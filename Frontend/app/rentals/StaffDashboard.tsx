@@ -26,7 +26,6 @@ import {
   computeRentalUserAnalyticsFromReservations,
   formatDateTimeShort,
   formatDateTimeFull,
-  sendEmailViaBackend,
   buildMailtoHref,
   buildDenialEmailDraft,
   buildStudentContactEmailDraft,
@@ -57,7 +56,7 @@ function summarizeFulfillment(
   return hasPickup ? `Base Camp & ${locText}` : locText;
 }
 
-// ── Email Student modal (SMTP + pre-filled mailto fallback) ──────────────────
+// ── Email Student modal (pre-filled mailto + copy; server emails send automatically on submit/deny) ──
 function EmailStudentModal({
   initialTo,
   recipientName,
@@ -77,42 +76,11 @@ function EmailStudentModal({
 }) {
   const [subject, setSubject] = useState(initialSubject);
   const [body, setBody] = useState(initialBody);
-  const [sending, setSending] = useState(false);
   const [statusMsg, setStatusMsg] = useState<{ variant: 'info' | 'warning' | 'success'; text: string } | null>(
     notice ? { variant: 'warning', text: notice } : null
   );
 
   const hasValidRecipient = Boolean(initialTo && initialTo.includes('@'));
-
-  const handleSendViaBackend = async () => {
-    if (!hasValidRecipient || !subject.trim() || !body.trim()) return;
-    setSending(true);
-    setStatusMsg(null);
-    try {
-      const result = await sendEmailViaBackend({
-        to: initialTo,
-        subject: subject.trim(),
-        text: body.trim(),
-        replyTo: OAP_CONTACT_EMAIL,
-      });
-      if (result.sent) {
-        showToast(`Email sent to ${initialTo}.`);
-        onClose();
-      } else if (!result.configured) {
-        setStatusMsg({
-          variant: 'warning',
-          text: 'Server SMTP is not configured yet. Click "Open in Email Client" below to send this pre-filled message right now.',
-        });
-      } else {
-        setStatusMsg({
-          variant: 'warning',
-          text: `${result.error || 'Could not send via server.'} You can still use "Open in Email Client" below.`,
-        });
-      }
-    } finally {
-      setSending(false);
-    }
-  };
 
   const handleOpenMailClient = () => {
     if (!hasValidRecipient) {
@@ -130,19 +98,33 @@ function EmailStudentModal({
     showToast(`Opened pre-filled email draft to ${initialTo}.`);
   };
 
+  const handleCopyMessage = async () => {
+    try {
+      await navigator.clipboard.writeText(
+        `To: ${initialTo}\nSubject: ${subject.trim()}\n\n${body.trim()}`
+      );
+      showToast(`Email draft for ${initialTo} copied to clipboard.`);
+    } catch {
+      setStatusMsg({
+        variant: 'warning',
+        text: 'Could not copy automatically. Use "Open in Email Client" instead.',
+      });
+    }
+  };
+
   return (
     <Modal
       title={`Email ${recipientName}`}
-      onClose={() => !sending && onClose()}
+      onClose={onClose}
       footer={
         <>
-          <Btn variant="secondary" onClick={handleOpenMailClient} disabled={sending || !hasValidRecipient}>
-            Open in Email Client
+          <Btn variant="secondary" onClick={handleCopyMessage} disabled={!subject.trim() || !body.trim()}>
+            Copy Draft
           </Btn>
-          <Btn variant="primary" onClick={handleSendViaBackend} disabled={sending || !hasValidRecipient || !subject.trim() || !body.trim()}>
-            <MailIcon size={14} /> {sending ? 'Sending…' : 'Send Email'}
+          <Btn variant="primary" onClick={handleOpenMailClient} disabled={!hasValidRecipient || !subject.trim() || !body.trim()}>
+            <MailIcon size={14} /> Open in Email Client
           </Btn>
-          <Btn variant="ghost" onClick={onClose} disabled={sending}>Close</Btn>
+          <Btn variant="ghost" onClick={onClose}>Close</Btn>
         </>
       }
     >
@@ -157,7 +139,7 @@ function EmailStudentModal({
         {statusMsg && (
           <AlertBanner
             variant={statusMsg.variant}
-            title={statusMsg.variant === 'warning' ? 'Email client fallback available' : 'Email status'}
+            title={statusMsg.variant === 'warning' ? 'Email client draft' : 'Email status'}
             body={statusMsg.text}
           />
         )}
@@ -243,14 +225,12 @@ function DenyReservationModal({
 function ManualReservationModal({
   gearItems,
   existingReservations,
-  staffUser,
   onClose,
   onCreated,
   showToast,
 }: {
   gearItems: GearItem[];
   existingReservations: Reservation[];
-  staffUser: UserInfo;
   onClose: () => void;
   onCreated: (created: Reservation) => void;
   showToast: (msg: string) => void;
@@ -437,7 +417,7 @@ function ManualReservationModal({
           items: finalItems,
           notes: notes.trim(),
           initialStatus,
-          staffId: staffUser.bNumber,
+          isManual: true,
           sendEmail,
         },
         fallbackId
@@ -1273,7 +1253,7 @@ export function StaffDashboard({
 
   const handleMarkGearReady = async (gear: GearItem) => {
     try {
-      await markGearReadyInDb(gear.id, staffUser.bNumber);
+      await markGearReadyInDb(gear.id);
       setGearItems(
         gearItems.map(item =>
           item.id === gear.id
@@ -1289,8 +1269,8 @@ export function StaffDashboard({
       );
       refreshRentalData().catch(() => undefined);
       showToast(`${gear.name} marked cleaned/repaired and restored to available stock.`);
-    } catch {
-      showToast(`Failed to update ${gear.name}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : `Failed to update ${gear.name}.`);
     }
   };
 
@@ -1299,38 +1279,33 @@ export function StaffDashboard({
       const result = await updateReservationNotes(
         updated.id,
         updated.notes,
-        updated.conditionNotes,
-        staffUser.bNumber,
-        staffUser.fullName
+        updated.conditionNotes
       );
       setReservations(
         reservations.map(r =>
           r.id === updated.id
             ? {
                 ...r,
-                staffId: staffUser.bNumber,
+                staffId: result.staffId ?? staffUser.bNumber,
                 notes: result.notes ?? updated.notes,
                 conditionNotes: result.conditionNotes ?? updated.conditionNotes,
-                editHistory: [...(r.editHistory || []), result.historyEntry],
+                editHistory: result.historyEntry
+                  ? [...(r.editHistory || []), result.historyEntry]
+                  : r.editHistory,
               }
             : r
         )
       );
       refreshRentalData().catch(() => undefined);
       showToast(`Reservation ${updated.id} saved.`);
-    } catch {
-      showToast(`Failed to save reservation ${updated.id}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : `Failed to save reservation ${updated.id}.`);
     }
   };
 
   const handleStatusChange = async (resObj: Reservation, status: ReservationStatus) => {
     try {
-      const result = await updateReservationStatus(
-        resObj.id,
-        status,
-        staffUser.bNumber,
-        staffUser.fullName
-      );
+      const result = await updateReservationStatus(resObj.id, status);
 
       setReservations(
         reservations.map(r =>
@@ -1338,17 +1313,19 @@ export function StaffDashboard({
             ? {
                 ...r,
                 status: result.status ?? status,
-                staffId: staffUser.bNumber,
+                staffId: result.staffId ?? staffUser.bNumber,
                 checkoutDate: result.checkoutDate ?? r.checkoutDate,
-                editHistory: [...(r.editHistory || []), result.historyEntry],
+                editHistory: result.historyEntry
+                  ? [...(r.editHistory || []), result.historyEntry]
+                  : r.editHistory,
               }
             : r
         )
       );
       refreshRentalData().catch(() => undefined);
       showToast(`Reservation ${resObj.id} marked as ${status}.`);
-    } catch {
-      showToast(`Failed to update status for ${resObj.id}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : `Failed to update status for ${resObj.id}.`);
     }
   };
 
@@ -1357,13 +1334,10 @@ export function StaffDashboard({
     setDenying(true);
     const target = denyTarget;
     try {
-      const result = await updateReservationStatus(
-        target.id,
-        'Denied',
-        staffUser.bNumber,
-        staffUser.fullName,
-        { denialReason: reason.trim(), sendEmail }
-      );
+      const result = await updateReservationStatus(target.id, 'Denied', {
+        denialReason: reason.trim(),
+        sendEmail,
+      });
 
       // Restore held inventory immediately when denying an open reservation
       if (target.status === 'Pending' || target.status === 'Approved' || target.status === 'Checked Out') {
@@ -1386,9 +1360,11 @@ export function StaffDashboard({
             ? {
                 ...r,
                 status: 'Denied',
-                staffId: staffUser.bNumber,
+                staffId: result.staffId ?? staffUser.bNumber,
                 denialReason: reason.trim() || r.denialReason,
-                editHistory: [...(r.editHistory || []), result.historyEntry],
+                editHistory: result.historyEntry
+                  ? [...(r.editHistory || []), result.historyEntry]
+                  : r.editHistory,
               }
             : r
         )
@@ -1415,8 +1391,8 @@ export function StaffDashboard({
       } else {
         showToast(`Reservation ${target.id} denied and inventory restored.`);
       }
-    } catch {
-      showToast(`Failed to deny reservation ${target.id}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : `Failed to deny reservation ${target.id}.`);
     } finally {
       setDenying(false);
     }
@@ -1435,9 +1411,7 @@ export function StaffDashboard({
         resObj.id,
         condition,
         needsCleaning,
-        notes,
-        staffUser.bNumber,
-        staffUser.fullName
+        notes
       );
 
       const holdFromStock = condition === 'Damaged' || needsCleaning;
@@ -1471,12 +1445,14 @@ export function StaffDashboard({
             ? {
                 ...r,
                 status: result.status ?? 'Returned',
-                staffId: staffUser.bNumber,
+                staffId: result.staffId ?? staffUser.bNumber,
                 checkinDate: result.checkinDate,
                 returnCondition: result.returnCondition,
                 needsCleaning: result.needsCleaning,
                 conditionNotes: result.conditionNotes,
-                editHistory: [...(r.editHistory || []), result.historyEntry],
+                editHistory: result.historyEntry
+                  ? [...(r.editHistory || []), result.historyEntry]
+                  : r.editHistory,
               }
             : r
         )
@@ -1488,8 +1464,8 @@ export function StaffDashboard({
           ? `Reservation ${resObj.id} checked in and held in OAP cleaning/repair queue.`
           : `Reservation ${resObj.id} checked in and returned to available stock.`
       );
-    } catch {
-      showToast(`Failed to check in reservation ${resObj.id}.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : `Failed to check in reservation ${resObj.id}.`);
     } finally {
       setCheckingIn(false);
     }
@@ -1774,7 +1750,6 @@ export function StaffDashboard({
         <ManualReservationModal
           gearItems={gearItems}
           existingReservations={reservations}
-          staffUser={staffUser}
           onClose={() => setShowManualModal(false)}
           onCreated={handleManualReservationCreated}
           showToast={showToast}

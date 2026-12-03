@@ -160,7 +160,7 @@ export interface CreateReservationPayload {
   items: ReservationItem[];
   notes: string;
   initialStatus?: ReservationStatus;
-  staffId?: string;
+  isManual?: boolean;
   sendEmail?: boolean;
 }
 

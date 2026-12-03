@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import type { UserInfo, BereaRole, Reservation, PublicReservationLookup } from './types';
 import {
-  lookupReservationPublic,
+  lookupReservationById,
   verifyUserSignIn,
   formatDateTimeFull,
   OAP_SHORT_NAME,
@@ -28,13 +28,19 @@ export function ReservationLookupModal({
 }) {
   const [queryId, setQueryId] = useState('');
   const [searched, setSearched] = useState(false);
+  const [searching, setSearching] = useState(false);
   const [result, setResult] = useState<PublicReservationLookup | null>(null);
 
-  const handleLookup = () => {
-    if (!queryId.trim()) return;
-    const found = lookupReservationPublic(queryId, reservations);
-    setResult(found);
-    setSearched(true);
+  const handleLookup = async () => {
+    if (!queryId.trim() || searching) return;
+    setSearching(true);
+    try {
+      const found = await lookupReservationById(queryId, reservations);
+      setResult(found);
+      setSearched(true);
+    } finally {
+      setSearching(false);
+    }
   };
 
   return (
@@ -60,8 +66,8 @@ export function ReservationLookupModal({
               />
             </Field>
           </div>
-          <Btn variant="primary" onClick={handleLookup} disabled={!queryId.trim()}>
-            Look up
+          <Btn variant="primary" onClick={handleLookup} disabled={!queryId.trim() || searching}>
+            {searching ? 'Looking up…' : 'Look up'}
           </Btn>
         </div>
 
