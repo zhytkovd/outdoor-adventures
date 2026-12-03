@@ -49,9 +49,30 @@ export function renterSessionCookieOptions() {
   };
 }
 
+function readCookieFromRequest(request, name) {
+  const fromNext = request.cookies?.get?.(name)?.value;
+  if (fromNext) return fromNext;
+
+  const header = request.headers?.get?.('cookie');
+  if (!header) return null;
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(idx + 1).trim());
+      } catch {
+        return part.slice(idx + 1).trim();
+      }
+    }
+  }
+  return null;
+}
+
 /** Returns the verified active renter account from the signed session cookie, or null. */
 export async function getRenterSession(request) {
-  const token = request.cookies?.get?.(RENTER_SESSION_COOKIE)?.value;
+  const token = readCookieFromRequest(request, RENTER_SESSION_COOKIE);
   if (!token) return null;
 
   const parts = token.split('.');

@@ -85,7 +85,7 @@ export function ReservationLookupModal({
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 0 }}>
               {[
-                ['Submitted Date', result.submittedAt],
+                ['Submitted Date', result.submittedAt || '—'],
                 [
                   result.fulfillment === 'Delivery' ? 'Delivery Date & Time' : 'Pickup Date & Time',
                   formatDateTimeFull(result.pickupDate, result.pickupTime),
@@ -94,7 +94,7 @@ export function ReservationLookupModal({
                 ...(result.checkoutDate ? [['Checked Out Date', result.checkoutDate]] : []),
                 ...(result.checkinDate ? [['Checked In Date', result.checkinDate]] : []),
                 ['Fulfillment Method', result.fulfillment === 'Delivery' ? 'Campus Delivery (Location Protected)' : 'Base Camp Pickup'],
-                ['Gear Reserved', result.itemSummaryText],
+                ['Gear Reserved', result.itemSummaryText || '—'],
               ].map(([label, val], idx, arr) => (
                 <div
                   key={label}

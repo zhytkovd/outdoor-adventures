@@ -38,6 +38,7 @@ export async function verifyUserSignIn(payload: {
   try {
     res = await fetch(`${API_BASE}/auth`, {
       method: 'POST',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
@@ -73,10 +74,31 @@ export async function verifyUserSignIn(payload: {
 }
 
 /**
+ * Re-hydrate a signed-in renter from the HttpOnly `oa_renter_session` cookie
+ * on page refresh (GET /api/rentals/auth). Returns null if unauthenticated.
+ */
+export async function getRenterSession(): Promise<UserInfo | null> {
+  try {
+    const res = await fetch(`${API_BASE}/auth`, {
+      cache: 'no-store',
+      credentials: 'include',
+    });
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => null);
+    return data?.authenticated && data?.user ? (data.user as UserInfo) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Clear the renter session cookie on sign-out.
  */
 export async function signOutRenter(): Promise<void> {
-  await fetch(`${API_BASE}/auth`, { method: 'DELETE' }).catch(() => undefined);
+  await fetch(`${API_BASE}/auth`, {
+    method: 'DELETE',
+    credentials: 'include',
+  }).catch(() => undefined);
 }
 
 function formatLocalDate(d: Date): string {
@@ -225,7 +247,7 @@ export async function lookupReservationById(
   try {
     const res = await fetch(
       `${API_BASE}/reservations/lookup?id=${encodeURIComponent(cleanId)}`,
-      { cache: 'no-store' }
+      { cache: 'no-store', credentials: 'include' }
     );
     if (res.status === 400 || res.status === 404) {
       return null;
@@ -341,7 +363,10 @@ export function buildStudentContactEmailDraft(reservation: Reservation): { to: s
  */
 export async function fetchGearItems(): Promise<GearItem[]> {
   try {
-    const res = await fetch(`${API_BASE}/items`, { cache: 'no-store' });
+    const res = await fetch(`${API_BASE}/items`, {
+      cache: 'no-store',
+      credentials: 'include',
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } catch {
@@ -360,6 +385,7 @@ export async function createGearItemInDb(
   try {
     const res = await fetch(`${API_BASE}/items`, {
       method: 'POST',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(item),
     });
@@ -381,6 +407,7 @@ export async function updateGearItemInDb(
   try {
     const res = await fetch(`${API_BASE}/items/${encodeURIComponent(item.id)}`, {
       method: 'PATCH',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(item),
     });
@@ -402,6 +429,7 @@ export async function deleteGearItemFromDb(
   try {
     const res = await fetch(`${API_BASE}/items/${encodeURIComponent(gearId)}`, {
       method: 'DELETE',
+      credentials: 'include',
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
@@ -416,7 +444,10 @@ export async function deleteGearItemFromDb(
  */
 export async function fetchReservations(): Promise<Reservation[]> {
   try {
-    const res = await fetch(`${API_BASE}/reservations`, { cache: 'no-store' });
+    const res = await fetch(`${API_BASE}/reservations`, {
+      cache: 'no-store',
+      credentials: 'include',
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } catch {
@@ -430,7 +461,10 @@ export async function fetchReservations(): Promise<Reservation[]> {
  */
 export async function fetchMyReservations(): Promise<Reservation[]> {
   try {
-    const res = await fetch(`${API_BASE}/reservations/mine`, { cache: 'no-store' });
+    const res = await fetch(`${API_BASE}/reservations/mine`, {
+      cache: 'no-store',
+      credentials: 'include',
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } catch {
@@ -455,6 +489,7 @@ export async function createReservation(
   try {
     res = await fetch(`${API_BASE}/reservations`, {
       method: 'POST',
+      credentials: 'include',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         user: payload.user,
@@ -507,6 +542,7 @@ export async function cancelMyReservation(id: string): Promise<{
 }> {
   const res = await fetch(`${API_BASE}/reservations/${encodeURIComponent(id)}/cancel`, {
     method: 'POST',
+    credentials: 'include',
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -536,6 +572,7 @@ export async function updateReservationStatus(
 
   const res = await fetch(`${API_BASE}/reservations/${encodeURIComponent(id)}`, {
     method: 'PATCH',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       status,
@@ -577,6 +614,7 @@ export async function checkInReservation(
 
   const res = await fetch(`${API_BASE}/reservations/${encodeURIComponent(id)}`, {
     method: 'PATCH',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       status: 'Returned',
@@ -611,6 +649,7 @@ export async function updateReservationNotes(
 }> {
   const res = await fetch(`${API_BASE}/reservations/${encodeURIComponent(id)}`, {
     method: 'PATCH',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ notes, conditionNotes }),
   });
@@ -631,6 +670,7 @@ export async function markGearReadyInDb(
 ): Promise<{ gearId: string; restoredUnits?: number }> {
   const res = await fetch(`${API_BASE}/items/${encodeURIComponent(gearId)}`, {
     method: 'PATCH',
+    credentials: 'include',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ condition: 'Good', needsCleaning: false, maintenanceCount: 0 }),
   });
@@ -727,7 +767,10 @@ export async function fetchRentalUserAnalytics(
   const qs = params.toString();
 
   try {
-    const res = await fetch(`${API_BASE}/analytics${qs ? `?${qs}` : ''}`, { cache: 'no-store' });
+    const res = await fetch(`${API_BASE}/analytics${qs ? `?${qs}` : ''}`, {
+      cache: 'no-store',
+      credentials: 'include',
+    });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } catch {

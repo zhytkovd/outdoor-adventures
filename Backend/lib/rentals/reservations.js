@@ -431,18 +431,21 @@ export async function getPublicReservationLookup(id, db = pool) {
   const totalGearCount = itemRows.reduce((sum, ri) => sum + Number(ri.quantity || 0), 0);
   const lineCount = itemRows.length;
 
+  const actualCheckout = meta.actualCheckoutDate ? splitDateTime(meta.actualCheckoutDate).date : '';
+  const actualCheckin = meta.actualCheckinDate ? splitDateTime(meta.actualCheckinDate).date : '';
+
   return {
     id: formatReservationId(row.reservation_id),
     status: statusToApi(row.status),
-    submittedAt: submitted.date,
+    submittedAt: submitted.date || '—',
     pickupDate: checkout.date || '—',
     pickupTime: checkout.time,
     returnDate: checkin.date || '—',
     returnTime: checkin.time,
     checkoutDate:
-      meta.actualCheckoutDate ||
-      (row.status === 'checked_out' || row.status === 'returned' ? checkout.date : undefined),
-    checkinDate: meta.actualCheckinDate || (row.status === 'returned' ? checkin.date : undefined),
+      actualCheckout ||
+      (row.status === 'checked_out' || row.status === 'returned' ? checkout.date || undefined : undefined),
+    checkinDate: actualCheckin || (row.status === 'returned' ? checkin.date || undefined : undefined),
     fulfillment: row.pickup_delivery === 'delivery' ? 'Delivery' : 'Pickup',
     totalGearCount,
     itemSummaryText: `${totalGearCount} gear unit${totalGearCount !== 1 ? 's' : ''} (${lineCount} line item${lineCount !== 1 ? 's' : ''})`,

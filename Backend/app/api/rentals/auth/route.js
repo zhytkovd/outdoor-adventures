@@ -11,6 +11,10 @@ export const dynamic = 'force-dynamic';
 
 const BEREA_EMAIL_REGEX = /^[a-z0-9._%+-]+@berea\.edu$/i;
 
+function normalizeName(value) {
+  return String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
 // GET /api/rentals/auth
 // Returns the currently signed-in renter session (if any).
 export async function GET(request) {
@@ -88,13 +92,6 @@ export async function POST(request) {
         );
       }
 
-      if (String(dbUser.email || '').trim().toLowerCase() !== email) {
-        return NextResponse.json(
-          { error: 'B# and @berea.edu email do not match our records.' },
-          { status: 401 }
-        );
-      }
-
       if ((requestedRole === 'faculty' || requestedRole === 'staff') && dbUser.role === 'student') {
         return NextResponse.json(
           { error: 'Your B# is registered as a student and is not authorized for Faculty/Staff access.' },
@@ -102,16 +99,56 @@ export async function POST(request) {
         );
       }
 
+      const dbEmail = String(dbUser.email || '').trim().toLowerCase();
+      let effectiveEmail = dbEmail;
+
+      if (dbEmail) {
+        if (dbEmail !== email) {
+          return NextResponse.json(
+            { error: 'B# and @berea.edu email do not match our records.' },
+            { status: 401 }
+          );
+        }
+      } else {
+        // Legacy / manual walk-in record with a blank or null email:
+        // Require name verification against the stored record so a stranger
+        // cannot claim the account solely by guessing a B#, then backfill email.
+        const dbName = normalizeName(dbUser.name);
+        if (dbName && dbName !== normalizeName(fullName)) {
+          return NextResponse.json(
+            { error: 'B# and full name do not match our records.' },
+            { status: 401 }
+          );
+        }
+
+        const [emailOwnerRows] = await pool.query(
+          `SELECT bnumber FROM users WHERE LOWER(TRIM(email)) = ? AND bnumber <> ?`,
+          [email, dbUser.bnumber]
+        );
+        if (emailOwnerRows.length > 0) {
+          return NextResponse.json(
+            { error: 'This @berea.edu email is already associated with a different B#.' },
+            { status: 409 }
+          );
+        }
+
+        await pool.query(
+          `UPDATE users SET email = ? WHERE bnumber = ?`,
+          [email, dbUser.bnumber]
+        );
+        effectiveEmail = email;
+      }
+
       const response = NextResponse.json({
         userId: `U-${dbUser.bnumber.replace(/^B/i, '')}`,
         bNumber: dbUser.bnumber,
-        email: dbUser.email,
+        email: effectiveEmail,
         fullName: dbUser.name,
         userType: dbUser.role,
       });
       response.cookies.set(
         RENTER_SESSION_COOKIE,
-        createRenterSessionToken(dbUser.bnumber, dbUser.email),
+        createRenterSessionToken(dbUser.bnumber, effectiveEmail),
         renterSessionCookieOptions()
       );
       return response;
@@ -119,7 +156,7 @@ export async function POST(request) {
 
     // Check if email already exists under a different B#
     const [emailRows] = await pool.query(
-      `SELECT bnumber FROM users WHERE email = ?`,
+      `SELECT bnumber FROM users WHERE LOWER(TRIM(email)) = ?`,
       [email]
     );
     if (emailRows.length > 0) {

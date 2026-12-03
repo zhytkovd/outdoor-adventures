@@ -147,11 +147,13 @@ function ItemCard({
 function MyReservationsView({
   userInfo,
   reservations,
+  cancellingId,
   onCancelReservation,
   onBackToCatalog,
 }: {
   userInfo: UserInfo;
   reservations: Reservation[];
+  cancellingId: string | null;
   onCancelReservation: (id: string) => void;
   onBackToCatalog: () => void;
 }) {
@@ -193,8 +195,13 @@ function MyReservationsView({
                   </div>
                 </div>
                 {r.status === 'Pending' && (
-                  <Btn variant="destructive" size="sm" onClick={() => onCancelReservation(r.id)}>
-                    Cancel Pending Request
+                  <Btn
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => onCancelReservation(r.id)}
+                    disabled={cancellingId === r.id}
+                  >
+                    {cancellingId === r.id ? 'Cancelling…' : 'Cancel Pending Request'}
                   </Btn>
                 )}
               </div>
@@ -991,6 +998,7 @@ export function UserFlow({
   const [preselectedItem, setPreselectedItem] = useState<GearItem | null>(null);
   const [lastReservation, setLastReservation] = useState<Reservation | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [cancellingId, setCancellingId] = useState<string | null>(null);
   const [showMyReservations, setShowMyReservations] = useState(false);
 
   const myReservationCount = useMemo(() => {
@@ -1005,6 +1013,8 @@ export function UserFlow({
   };
 
   const handleCancelMyReservation = async (id: string) => {
+    if (cancellingId) return;
+    setCancellingId(id);
     const target = reservations.find(r => r.id === id);
     try {
       const res = await cancelMyReservation(id);
@@ -1039,6 +1049,8 @@ export function UserFlow({
       showToast(`Reservation #${id} cancelled and inventory restored.`);
     } catch (err) {
       showToast(err instanceof Error ? err.message : `Could not cancel reservation #${id}.`);
+    } finally {
+      setCancellingId(null);
     }
   };
 
@@ -1104,6 +1116,7 @@ export function UserFlow({
       <MyReservationsView
         userInfo={userInfo}
         reservations={reservations}
+        cancellingId={cancellingId}
         onCancelReservation={handleCancelMyReservation}
         onBackToCatalog={() => setShowMyReservations(false)}
       />

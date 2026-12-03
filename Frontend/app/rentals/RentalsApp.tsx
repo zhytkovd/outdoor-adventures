@@ -8,6 +8,7 @@ import {
   fetchGearItems,
   fetchReservations,
   fetchMyReservations,
+  getRenterSession,
   signOutRenter,
   OAP_SHORT_NAME,
   OAP_PROGRAM_NAME,
@@ -53,8 +54,8 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
   const [toast, setToast] = useState<string | null>(null);
   const [showDropdown, setShowDropdown] = useState(false);
   const [showLookupModal, setShowLookupModal] = useState(false);
-  // Staff portal: checking for an existing session on page load.
-  const [checkingSession, setCheckingSession] = useState(mode === 'staff');
+  // Checking for an existing HttpOnly session cookie (staff or renter) on page load.
+  const [checkingSession, setCheckingSession] = useState(true);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -119,20 +120,40 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
     };
   }, [isOAPStaff, mode, signedInBNumber]);
 
-  // Staff portal: stay signed in after a page refresh.
+  // Stay signed in after a page refresh when a valid HttpOnly session cookie exists;
+  // otherwise reset cleanly to the sign-in gate so no stale client state lingers.
   useEffect(() => {
-    if (mode !== 'staff') return;
     let active = true;
-    getStaffSession()
-      .catch(() => null)
-      .then(account => {
-        if (!active) return;
-        if (account) {
-          setUserInfo(staffAccountToUser(account));
-          setRole('staff');
-        }
-        setCheckingSession(false);
-      });
+    setCheckingSession(true);
+
+    if (mode === 'staff') {
+      getStaffSession()
+        .catch(() => null)
+        .then(account => {
+          if (!active) return;
+          if (account) {
+            setUserInfo(staffAccountToUser(account));
+            setRole('staff');
+          } else {
+            setUserInfo(null);
+          }
+          setCheckingSession(false);
+        });
+    } else {
+      getRenterSession()
+        .catch(() => null)
+        .then(renter => {
+          if (!active) return;
+          if (renter) {
+            setUserInfo(renter);
+            setRole('user');
+          } else {
+            setUserInfo(null);
+          }
+          setCheckingSession(false);
+        });
+    }
+
     return () => {
       active = false;
     };
@@ -281,12 +302,10 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
           <InventoryPanel page={inventoryPage ?? null} selectedId={inventory?.id ?? null} navigate={navigateInventory} />
         )}
         {inventoryPage ? null : !userInfo ? (
-          mode === 'staff' ? (
-            checkingSession ? (
-              <p style={{ textAlign: 'center', color: C.ts, fontSize: 14 }}>Loading…</p>
-            ) : (
-              <StaffLogin onLoggedIn={handleStaffLoggedIn} />
-            )
+          checkingSession ? (
+            <p style={{ textAlign: 'center', color: C.ts, fontSize: 14 }}>Loading…</p>
+          ) : mode === 'staff' ? (
+            <StaffLogin onLoggedIn={handleStaffLoggedIn} />
           ) : (
             <SignInGate
               reservations={reservations}
