@@ -2,18 +2,19 @@
 
 import { useState, useCallback, useEffect } from 'react';
 import Link from 'next/link';
-import type { UserRole, UserInfo, CartItem, Reservation, GearItem } from './types';
+import type { UserRole, UserInfo, CartItem, Reservation, GearItem, RentalHoursConfig } from './types';
 import { roleLabel } from './types';
 import {
   fetchGearItems,
   fetchReservations,
   fetchMyReservations,
+  fetchRentalHours,
   getRenterSession,
   signOutRenter,
+  DEFAULT_RENTAL_HOURS,
   OAP_SHORT_NAME,
   OAP_PROGRAM_NAME,
   OAP_CONTACT_EMAIL,
-  BASE_CAMP_HOURS_LABEL,
 } from './api';
 import { SignInGate, ReservationLookupModal } from './SignInGate';
 import { StaffLogin } from './StaffLogin';
@@ -50,6 +51,7 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [gearItems, setGearItems] = useState<GearItem[]>([]);
   const [reservations, setReservations] = useState<Reservation[]>([]);
+  const [rentalHours, setRentalHours] = useState<RentalHoursConfig>(DEFAULT_RENTAL_HOURS);
   const [nextResNum, setNextResNum] = useState(101);
   const [toast, setToast] = useState<string | null>(null);
   const [showDropdown, setShowDropdown] = useState(false);
@@ -67,8 +69,12 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
   const signedInBNumber = userInfo?.bNumber ?? null;
 
   const refreshRentalData = useCallback(async () => {
-    const itemsData = await fetchGearItems();
+    const [itemsData, hoursData] = await Promise.all([
+      fetchGearItems(),
+      fetchRentalHours(),
+    ]);
     if (itemsData.length > 0) setGearItems(itemsData);
+    setRentalHours(hoursData);
 
     if (isOAPStaff) {
       const reservationsData = await fetchReservations();
@@ -82,9 +88,13 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
   useEffect(() => {
     let active = true;
     async function loadInitialCatalog() {
-      const itemsData = await fetchGearItems();
+      const [itemsData, hoursData] = await Promise.all([
+        fetchGearItems(),
+        fetchRentalHours(),
+      ]);
       if (!active) return;
       setGearItems(itemsData);
+      setRentalHours(hoursData);
     }
     loadInitialCatalog();
     return () => {
@@ -319,6 +329,8 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
             setGearItems={setGearItems}
             reservations={reservations}
             setReservations={setReservations}
+            rentalHours={rentalHours}
+            setRentalHours={setRentalHours}
             refreshRentalData={refreshRentalData}
             showToast={showToast}
           />
@@ -338,6 +350,7 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
             setReservations={setReservations}
             nextResNum={nextResNum}
             setNextResNum={setNextResNum}
+            rentalHours={rentalHours}
             refreshRentalData={refreshRentalData}
             showToast={showToast}
           />
@@ -346,7 +359,7 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
 
       {/* Footer */}
       <footer style={{ borderTop: `1px solid ${C.border}`, padding: '14px 32px', textAlign: 'center', fontSize: 13, color: C.td, backgroundColor: C.surface }}>
-        {OAP_PROGRAM_NAME} (OAP)&nbsp;&nbsp;|&nbsp;&nbsp;Base Camp pickup ({BASE_CAMP_HOURS_LABEL})&nbsp;&nbsp;|&nbsp;&nbsp;Questions?&nbsp;
+        {OAP_PROGRAM_NAME} (OAP)&nbsp;&nbsp;|&nbsp;&nbsp;Base Camp pickup ({rentalHours.label})&nbsp;&nbsp;|&nbsp;&nbsp;Questions?&nbsp;
         <a href={`mailto:${OAP_CONTACT_EMAIL}`} style={{ color: C.ts, textDecoration: 'none', fontWeight: 500 }}>{OAP_CONTACT_EMAIL}</a>
       </footer>
 

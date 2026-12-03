@@ -4,6 +4,7 @@ import {
   RentalError,
 } from '../../../../../lib/rentals/reservations';
 import { sendRentalEmail, buildDenialEmail } from '../../../../../lib/rentals/email';
+import { getRentalHours } from '../../../../../lib/rentals/hours';
 
 export const dynamic = 'force-dynamic';
 
@@ -23,9 +24,11 @@ export async function PATCH(request, context) {
 
     let emailResult = null;
     if (body.status === 'Denied' && body.sendEmail && updated?.user?.email) {
+      const hours = await getRentalHours();
       const { subject, text } = buildDenialEmail({
         reservation: updated,
         reason: body.denialReason || '',
+        hoursLabel: hours.label,
       });
       emailResult = await sendRentalEmail({
         to: updated.user.email,

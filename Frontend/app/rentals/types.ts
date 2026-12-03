@@ -188,3 +188,10 @@ export interface RentalUserAnalytics {
   };
   renters: RentalUserAnalyticsRenter[];
 }
+
+export interface RentalHoursConfig {
+  daysOfWeek: number[]; // 0=Sun .. 6=Sat
+  openTime: string;     // "HH:MM" (24-hour)
+  closeTime: string;    // "HH:MM" (24-hour)
+  label: string;        // e.g. "Mon–Thu, 6:00 PM – 9:00 PM"
+}

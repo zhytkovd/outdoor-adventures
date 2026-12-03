@@ -6,6 +6,11 @@ import {
   getAllItems,
   conditionToDb,
 } from './items';
+import {
+  getRentalHours,
+  assertWithinRentalHours,
+  RentalHoursError,
+} from './hours';
 
 const META_REGEX = /\n*<!--OAP_META:([\s\S]*?)-->\s*$/;
 
@@ -493,6 +498,9 @@ export async function createReservationInDb(payload, staffAccount = null, renter
     return { item, parsed, qty };
   });
 
+  // Load active Base Camp hours BEFORE starting the transaction (avoids DDL on tx conn).
+  const rentalHours = await getRentalHours(pool);
+
   const conn = await pool.getConnection();
   try {
     await conn.beginTransaction();
@@ -617,8 +625,8 @@ export async function createReservationInDb(payload, staffAccount = null, renter
         }
       }
 
-      const pickupSql = combineDateTimeSql(item.dateNeeded, item.pickupTime, '09:00');
-      const returnSql = combineDateTimeSql(item.returnDate, item.returnTime, '17:00');
+      const pickupSql = combineDateTimeSql(item.dateNeeded, item.pickupTime, rentalHours.openTime);
+      const returnSql = combineDateTimeSql(item.returnDate, item.returnTime, rentalHours.closeTime);
       if (returnSql <= pickupSql) {
         throw new RentalError(
           `Return date/time must be after pickup date/time for ${catalogItem.name}.`,
@@ -632,6 +640,30 @@ export async function createReservationInDb(payload, staffAccount = null, renter
         );
       }
 
+      // Enforce Base Camp pickup/return days & hours for self-serve renters;
+      // OAP staff manual reservations may override standard hours.
+      if (!validStaff) {
+        try {
+          assertWithinRentalHours(
+            pickupSql.slice(0, 10),
+            pickupSql.slice(11, 16),
+            rentalHours,
+            fulfillment === 'Delivery' ? 'Delivery' : 'Pickup'
+          );
+          assertWithinRentalHours(
+            returnSql.slice(0, 10),
+            returnSql.slice(11, 16),
+            rentalHours,
+            'Return'
+          );
+        } catch (err) {
+          if (err instanceof RentalHoursError) {
+            throw new RentalError(err.message, err.status);
+          }
+          throw err;
+        }
+      }
+
       return {
         ...item,
         parsed,
@@ -639,8 +671,8 @@ export async function createReservationInDb(payload, staffAccount = null, renter
         itemName: catalogItem.name,
         pickupSql,
         returnSql,
-        pickupTime: item.pickupTime || '09:00',
-        returnTime: item.returnTime || '17:00',
+        pickupTime: pickupSql.slice(11, 16),
+        returnTime: returnSql.slice(11, 16),
         fulfillment,
         deliveryLocation,
       };

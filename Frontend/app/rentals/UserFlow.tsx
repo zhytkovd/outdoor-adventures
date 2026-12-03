@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useMemo } from 'react';
-import type { UserInfo, CartItem, Reservation, GearItem } from './types';
+import type { UserInfo, CartItem, Reservation, GearItem, RentalHoursConfig } from './types';
 import { roleLabel } from './types';
 import {
   addDays,
@@ -13,10 +13,12 @@ import {
   formatDateTimeFull,
   buildMailtoHref,
   buildReceiptEmailDraft,
+  isDateAllowedForHours,
+  isTimeAllowedForHours,
+  getDayNameFromDateStr,
+  nextAllowedDate,
+  prevAllowedDate,
   OAP_CONTACT_EMAIL,
-  BASE_CAMP_HOURS_LABEL,
-  DEFAULT_PICKUP_TIME,
-  DEFAULT_RETURN_TIME,
 } from './api';
 import { GearIllustration } from '@/components/rentals/illustrations';
 import {
@@ -40,6 +42,7 @@ interface UserFlowProps {
   setReservations: (r: Reservation[]) => void;
   nextResNum: number;
   setNextResNum: (n: number) => void;
+  rentalHours: RentalHoursConfig;
   refreshRentalData: () => Promise<void>;
   showToast: (msg: string) => void;
 }
@@ -237,6 +240,7 @@ function Screen2({
   gearItems,
   cart,
   userInfo,
+  rentalHours,
   myReservationCount,
   onOpenMyReservations,
   onReserveItem,
@@ -245,6 +249,7 @@ function Screen2({
   gearItems: GearItem[];
   cart: CartItem[];
   userInfo: UserInfo;
+  rentalHours: RentalHoursConfig;
   myReservationCount: number;
   onOpenMyReservations: () => void;
   onReserveItem: (item: GearItem) => void;
@@ -326,8 +331,8 @@ function Screen2({
         <div style={{ marginBottom: 18 }}>
           <AlertBanner
             variant="info"
-            title="Default Rental Period: 2 Weeks (14 Days Max) · Same-Day Pickup Available"
-            body={`Return dates automatically default to 2 weeks from your pickup date (you can return earlier if needed). Base Camp pickup & return hours: ${BASE_CAMP_HOURS_LABEL}.`}
+            title="Default Rental Period: 2 Weeks (14 Days Max) · Base Camp Pickup Hours Enforced"
+            body={`Return dates automatically default to 2 weeks from your pickup date (you can return earlier if needed). Base Camp pickup & return hours: ${rentalHours.label}.`}
           />
         </div>
 
@@ -426,6 +431,7 @@ function Screen3({
   cart,
   setCart,
   userInfo,
+  rentalHours,
   preselectedItem,
   onBack,
   onItemAdded,
@@ -435,18 +441,21 @@ function Screen3({
   cart: CartItem[];
   setCart: (c: CartItem[]) => void;
   userInfo: UserInfo;
+  rentalHours: RentalHoursConfig;
   preselectedItem: GearItem | null;
   onBack: () => void;
   onItemAdded: () => void;
   showToast: (m: string) => void;
 }) {
-  const defaultPickup = todayISO();
+  const defaultPickup = nextAllowedDate(todayISO(), rentalHours);
   const [selectedItemId, setSelectedItemId] = useState(preselectedItem?.id ?? '');
   const [quantity, setQuantity] = useState('1');
   const [dateNeeded, setDateNeeded] = useState(defaultPickup);
-  const [pickupTime, setPickupTime] = useState(DEFAULT_PICKUP_TIME);
-  const [returnDate, setReturnDate] = useState(addDays(defaultPickup, 14));
-  const [returnTime, setReturnTime] = useState(DEFAULT_RETURN_TIME);
+  const [pickupTime, setPickupTime] = useState(rentalHours.openTime);
+  const [returnDate, setReturnDate] = useState(
+    prevAllowedDate(addDays(defaultPickup, 14), defaultPickup, rentalHours)
+  );
+  const [returnTime, setReturnTime] = useState(rentalHours.closeTime);
   const [delivery, setDelivery] = useState(false);
   const [location, setLocation] = useState('');
   const [ackHighRisk, setAckHighRisk] = useState(false);
@@ -476,8 +485,8 @@ function Screen3({
   const handlePickupDateChange = (newPickup: string) => {
     setDateNeeded(newPickup);
     if (newPickup) {
-      // Automatically default to 2 weeks (+14 days) whenever pickup date changes
-      setReturnDate(addDays(newPickup, 14));
+      // Automatically default to 2 weeks (+14 days), landing on a valid open day
+      setReturnDate(prevAllowedDate(addDays(newPickup, 14), newPickup, rentalHours));
     }
   };
 
@@ -490,17 +499,31 @@ function Screen3({
     } else if (selectedItem && (!Number.isInteger(parsedQty) || parsedQty <= 0 || parsedQty > netAvailable)) {
       e.item = `Select a quantity between 1 and ${netAvailable}`;
     }
-    if (!dateNeeded) e.dateNeeded = 'Please select a pickup/start date';
-    if (!pickupTime) e.pickupTime = `Please select a ${delivery ? 'delivery' : 'pickup'} time`;
+    if (!dateNeeded) {
+      e.dateNeeded = 'Please select a pickup/start date';
+    } else if (!isDateAllowedForHours(dateNeeded, rentalHours)) {
+      const dayName = getDayNameFromDateStr(dateNeeded);
+      e.dateNeeded = `${dayName || 'This day'} is closed — Base Camp hours: ${rentalHours.label}`;
+    }
+    if (!pickupTime) {
+      e.pickupTime = `Please select a ${delivery ? 'delivery' : 'pickup'} time`;
+    } else if (!isTimeAllowedForHours(pickupTime, rentalHours)) {
+      e.pickupTime = `Time must be within Base Camp hours (${rentalHours.label})`;
+    }
     if (!returnDate) {
       e.returnDate = 'Please select a return date';
     } else if (dateNeeded && returnDate < dateNeeded) {
       e.returnDate = 'Return date cannot be before pickup date';
     } else if (maxReturnDate && returnDate > maxReturnDate) {
       e.returnDate = 'Maximum rental period is 2 weeks (14 days)';
+    } else if (!isDateAllowedForHours(returnDate, rentalHours)) {
+      const dayName = getDayNameFromDateStr(returnDate);
+      e.returnDate = `${dayName || 'This day'} is closed — Base Camp hours: ${rentalHours.label}`;
     }
     if (!returnTime) {
       e.returnTime = 'Please select a return time';
+    } else if (!isTimeAllowedForHours(returnTime, rentalHours)) {
+      e.returnTime = `Time must be within Base Camp hours (${rentalHours.label})`;
     } else if (dateNeeded && returnDate === dateNeeded && pickupTime && returnTime <= pickupTime) {
       e.returnTime = 'For same-day returns, return time must be after pickup time';
     }
@@ -632,25 +655,30 @@ function Screen3({
 
             {/* Prominent 2-week default & pickup hours callout */}
             <div style={{ backgroundColor: '#EEF3F8', border: '1px solid #C0D2E4', borderRadius: 8, padding: '10px 14px', fontSize: 12.5, color: C.tp, lineHeight: 1.45 }}>
-              <strong>2-Week (14-Day) Default Rental:</strong> Return date is automatically set to 2 weeks from pickup (can be shortened; same-day pickup available).<br />
-              <span style={{ color: C.ts }}><strong>Base Camp Pickup & Return Hours:</strong> {BASE_CAMP_HOURS_LABEL}</span>
+              <strong>2-Week (14-Day) Default Rental:</strong> Return date is automatically set to 2 weeks from pickup (can be shortened).<br />
+              <span style={{ color: C.ts }}><strong>Base Camp Pickup & Return Hours:</strong> {rentalHours.label}</span>
             </div>
 
             {/* Pickup / Delivery Date & Time */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
               <Field
                 label={delivery ? 'Delivery date *' : 'Pickup / Start date *'}
-                helper="Same-day pickup available"
+                helper={`Open days: ${rentalHours.label.split(',')[0]}`}
                 error={errors.dateNeeded}
               >
                 <DateInput value={dateNeeded} onChange={handlePickupDateChange} min={todayISO()} />
               </Field>
               <Field
                 label={delivery ? 'Delivery time *' : 'Pickup time *'}
-                helper={`Base Camp hours: ${BASE_CAMP_HOURS_LABEL}`}
+                helper={`Base Camp hours: ${rentalHours.label}`}
                 error={errors.pickupTime}
               >
-                <TimeInput value={pickupTime} onChange={setPickupTime} />
+                <TimeInput
+                  value={pickupTime}
+                  onChange={setPickupTime}
+                  min={rentalHours.openTime}
+                  max={rentalHours.closeTime}
+                />
               </Field>
             </div>
 
@@ -670,10 +698,15 @@ function Screen3({
               </Field>
               <Field
                 label="Return time *"
-                helper={`Base Camp hours: ${BASE_CAMP_HOURS_LABEL}`}
+                helper={`Base Camp hours: ${rentalHours.label}`}
                 error={errors.returnTime}
               >
-                <TimeInput value={returnTime} onChange={setReturnTime} />
+                <TimeInput
+                  value={returnTime}
+                  onChange={setReturnTime}
+                  min={rentalHours.openTime}
+                  max={rentalHours.closeTime}
+                />
               </Field>
             </div>
 
@@ -741,6 +774,7 @@ function Screen4({
   cart,
   setCart,
   userInfo,
+  rentalHours,
   submitting,
   onAddAnotherItem,
   onSubmit,
@@ -748,6 +782,7 @@ function Screen4({
   cart: CartItem[];
   setCart: (c: CartItem[]) => void;
   userInfo: UserInfo;
+  rentalHours: RentalHoursConfig;
   submitting: boolean;
   onAddAnotherItem: () => void;
   onSubmit: (notes: string) => void;
@@ -849,7 +884,7 @@ function Screen4({
                 ['Total Gear Units', `${totalItems} unit${totalItems !== 1 ? 's' : ''}`],
                 ['Pickup / Delivery', earliestItem ? formatDateTimeShort(earliestItem.dateNeeded, earliestItem.pickupTime) : '—'],
                 ['Return / Due', latestItem ? formatDateTimeShort(latestItem.returnDate, latestItem.returnTime) : '—'],
-                ['Base Camp Hours', BASE_CAMP_HOURS_LABEL],
+                ['Base Camp Hours', rentalHours.label],
                 ['Fulfillment', fulfillmentSummary],
                 ['Requester', userInfo.fullName],
                 ['B#', userInfo.bNumber],
@@ -871,10 +906,12 @@ function Screen4({
 // ── Screen 5: Reservation Submitted ───────────────────────────────────────────
 function Screen5({
   reservation,
+  rentalHours,
   onMakeAnother,
   showToast,
 }: {
   reservation: Reservation;
+  rentalHours: RentalHoursConfig;
   onMakeAnother: () => void;
   showToast: (msg: string) => void;
 }) {
@@ -890,7 +927,7 @@ function Screen5({
     ? [...reservation.items].sort((a, b) => `${b.returnDate} ${b.returnTime || ''}`.localeCompare(`${a.returnDate} ${a.returnTime || ''}`))[0]
     : null;
 
-  const draft = buildReceiptEmailDraft(reservation);
+  const draft = buildReceiptEmailDraft(reservation, rentalHours.label);
 
   const handleEmailReceipt = () => {
     if (!draft.to || !draft.to.includes('@')) {
@@ -940,7 +977,7 @@ function Screen5({
               ['Fulfillment', fulfillmentSummary],
               ['Pickup / Delivery', earliestItem ? formatDateTimeFull(earliestItem.dateNeeded, earliestItem.pickupTime) : '—'],
               ['Return / Due', latestItem ? formatDateTimeFull(latestItem.returnDate, latestItem.returnTime) : '—'],
-              ['Base Camp Hours', BASE_CAMP_HOURS_LABEL],
+              ['Base Camp Hours', rentalHours.label],
               ['Ticket Status', null],
             ] as [string, string | null][]).map(([label, value]) => (
               <div key={label} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '10px 0', borderBottom: `1px solid ${C.border}`, gap: 8 }}>
@@ -992,6 +1029,7 @@ export function UserFlow({
   setCart,
   reservations,
   setReservations,
+  rentalHours,
   refreshRentalData,
   showToast,
 }: UserFlowProps) {
@@ -1129,6 +1167,7 @@ export function UserFlow({
         gearItems={gearItems}
         cart={cart}
         userInfo={userInfo}
+        rentalHours={rentalHours}
         myReservationCount={myReservationCount}
         onOpenMyReservations={() => setShowMyReservations(true)}
         onReserveItem={handleReserveFromCatalog}
@@ -1144,6 +1183,7 @@ export function UserFlow({
         cart={cart}
         setCart={setCart}
         userInfo={userInfo}
+        rentalHours={rentalHours}
         preselectedItem={preselectedItem}
         onBack={() => setUserScreen(2)}
         onItemAdded={() => setUserScreen(4)}
@@ -1158,6 +1198,7 @@ export function UserFlow({
         cart={cart}
         setCart={setCart}
         userInfo={userInfo}
+        rentalHours={rentalHours}
         submitting={submitting}
         onAddAnotherItem={() => {
           setPreselectedItem(null);
@@ -1172,6 +1213,7 @@ export function UserFlow({
     return (
       <Screen5
         reservation={lastReservation}
+        rentalHours={rentalHours}
         onMakeAnother={() => {
           setUserScreen(2);
           setPreselectedItem(null);

@@ -11,6 +11,7 @@ import type {
   EditHistoryEntry,
   EmailSendResult,
   RentalUserAnalytics,
+  RentalHoursConfig,
 } from './types';
 
 const API_BASE = '/api/rentals';
@@ -18,9 +19,15 @@ const API_BASE = '/api/rentals';
 export const OAP_PROGRAM_NAME = 'Berea College Outdoor Adventures Program';
 export const OAP_SHORT_NAME = 'Outdoor Adventures Program';
 export const OAP_CONTACT_EMAIL = 'outdooradventures@berea.edu';
-export const BASE_CAMP_HOURS_LABEL = 'Mon–Fri, 9:00 AM – 5:00 PM';
-export const DEFAULT_PICKUP_TIME = '09:00';
-export const DEFAULT_RETURN_TIME = '16:00';
+export const DEFAULT_RENTAL_HOURS: RentalHoursConfig = {
+  daysOfWeek: [1, 2, 3, 4], // Monday–Thursday
+  openTime: '18:00',
+  closeTime: '21:00',
+  label: 'Mon–Thu, 6:00 PM – 9:00 PM',
+};
+export const BASE_CAMP_HOURS_LABEL = DEFAULT_RENTAL_HOURS.label;
+export const DEFAULT_PICKUP_TIME = DEFAULT_RENTAL_HOURS.openTime;
+export const DEFAULT_RETURN_TIME = DEFAULT_RENTAL_HOURS.closeTime;
 
 /**
  * Verify user credentials and role against the backend User table (POST /api/rentals/auth).
@@ -157,6 +164,135 @@ export function formatDateTimeFull(dateStr?: string, time24?: string): string {
   return timePart ? `${dateStr} at ${timePart}` : dateStr;
 }
 
+const DAY_SHORT_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const DAY_FULL_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+export function formatRentalHoursLabel(
+  daysOfWeek: number[],
+  openTime: string,
+  closeTime: string
+): string {
+  const sorted = Array.from(new Set(daysOfWeek)).sort((a, b) => a - b);
+  let daysText = 'Closed';
+  if (sorted.length === 7) {
+    daysText = 'Daily';
+  } else if (sorted.length > 0) {
+    const runs: [number, number][] = [];
+    let start = sorted[0];
+    let prev = sorted[0];
+    for (let i = 1; i < sorted.length; i++) {
+      if (sorted[i] === prev + 1) {
+        prev = sorted[i];
+      } else {
+        runs.push([start, prev]);
+        start = sorted[i];
+        prev = sorted[i];
+      }
+    }
+    runs.push([start, prev]);
+    daysText = runs
+      .map(([a, b]) =>
+        a === b
+          ? DAY_SHORT_NAMES[a]
+          : b === a + 1
+          ? `${DAY_SHORT_NAMES[a]}, ${DAY_SHORT_NAMES[b]}`
+          : `${DAY_SHORT_NAMES[a]}–${DAY_SHORT_NAMES[b]}`
+      )
+      .join(', ');
+  }
+  return `${daysText}, ${formatTime12h(openTime)} – ${formatTime12h(closeTime)}`;
+}
+
+export function getDayOfWeekFromDateStr(dateStr: string): number | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr || '').trim());
+  if (!m) return null;
+  const dt = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  return Number.isNaN(dt.getTime()) ? null : dt.getUTCDay();
+}
+
+export function getDayNameFromDateStr(dateStr: string): string {
+  const dow = getDayOfWeekFromDateStr(dateStr);
+  return dow === null ? '' : DAY_FULL_NAMES[dow];
+}
+
+export function isDateAllowedForHours(dateStr: string, hours: RentalHoursConfig): boolean {
+  const dow = getDayOfWeekFromDateStr(dateStr);
+  return dow !== null && hours.daysOfWeek.includes(dow);
+}
+
+export function isTimeAllowedForHours(timeStr: string, hours: RentalHoursConfig): boolean {
+  const clean = String(timeStr || '').trim();
+  if (!/^\d{2}:\d{2}$/.test(clean)) return false;
+  return clean >= hours.openTime && clean <= hours.closeTime;
+}
+
+/** Finds the earliest allowed open date on or after `startDateStr`. */
+export function nextAllowedDate(startDateStr: string, hours: RentalHoursConfig): string {
+  if (!hours.daysOfWeek.length) return startDateStr;
+  for (let offset = 0; offset < 7; offset++) {
+    const candidate = addDays(startDateStr, offset);
+    if (isDateAllowedForHours(candidate, hours)) return candidate;
+  }
+  return startDateStr;
+}
+
+/** Finds the latest allowed open date on or before `endDateStr` (not before `minDateStr`). */
+export function prevAllowedDate(
+  endDateStr: string,
+  minDateStr: string,
+  hours: RentalHoursConfig
+): string {
+  if (!hours.daysOfWeek.length) return endDateStr;
+  for (let offset = 0; offset < 7; offset++) {
+    const candidate = addDays(endDateStr, -offset);
+    if (candidate < minDateStr) break;
+    if (isDateAllowedForHours(candidate, hours)) return candidate;
+  }
+  return endDateStr;
+}
+
+/** Fetch current Base Camp pickup/return hours from GET /api/rentals/hours. */
+export async function fetchRentalHours(): Promise<RentalHoursConfig> {
+  try {
+    const res = await fetch(`${API_BASE}/hours`, {
+      cache: 'no-store',
+      credentials: 'include',
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (Array.isArray(data?.daysOfWeek) && data?.openTime && data?.closeTime) {
+      return {
+        daysOfWeek: data.daysOfWeek,
+        openTime: data.openTime,
+        closeTime: data.closeTime,
+        label: data.label || formatRentalHoursLabel(data.daysOfWeek, data.openTime, data.closeTime),
+      };
+    }
+    return DEFAULT_RENTAL_HOURS;
+  } catch {
+    return DEFAULT_RENTAL_HOURS;
+  }
+}
+
+/** Staff-only: update Base Camp pickup/return hours via PATCH /api/rentals/hours. */
+export async function updateRentalHours(payload: {
+  daysOfWeek: number[];
+  openTime: string;
+  closeTime: string;
+}): Promise<RentalHoursConfig> {
+  const res = await fetch(`${API_BASE}/hours`, {
+    method: 'PATCH',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(typeof data.error === 'string' ? data.error : `Failed to update rental hours (HTTP ${res.status}).`);
+  }
+  return data;
+}
+
 export const DEFAULT_CATEGORIES: Category[] = [
   { categoryId: 'CAT-CAMP',  name: 'Camping',  description: 'Tents, sleeping bags, stoves, and camp comfort gear' },
   { categoryId: 'CAT-WATER', name: 'Water',    description: 'Watercraft, paddles, and personal flotation devices' },
@@ -285,7 +421,10 @@ function formatReservationItemsForEmail(reservation: Reservation): string {
     .join('\n');
 }
 
-export function buildReceiptEmailDraft(reservation: Reservation): { to: string; subject: string; text: string } {
+export function buildReceiptEmailDraft(
+  reservation: Reservation,
+  hoursLabel: string = BASE_CAMP_HOURS_LABEL
+): { to: string; subject: string; text: string } {
   return {
     to: reservation.user.email,
     subject: `${OAP_PROGRAM_NAME} — Reservation #${reservation.id} Receipt`,
@@ -298,7 +437,7 @@ export function buildReceiptEmailDraft(reservation: Reservation): { to: string; 
       'Reserved Equipment:',
       formatReservationItemsForEmail(reservation),
       '',
-      `Base Camp Pickup Hours: ${BASE_CAMP_HOURS_LABEL}`,
+      `Base Camp Pickup Hours: ${hoursLabel}`,
       'Standard rental period is up to 2 weeks (14 days).',
       '',
       `Questions? Email us at ${OAP_CONTACT_EMAIL}.`,
@@ -311,7 +450,8 @@ export function buildReceiptEmailDraft(reservation: Reservation): { to: string; 
 
 export function buildDenialEmailDraft(
   reservation: Reservation,
-  reason: string
+  reason: string,
+  hoursLabel: string = BASE_CAMP_HOURS_LABEL
 ): { to: string; subject: string; text: string } {
   return {
     to: reservation.user.email,
@@ -325,7 +465,7 @@ export function buildDenialEmailDraft(
       'Requested Equipment:',
       formatReservationItemsForEmail(reservation),
       '',
-      `If you have questions or would like to adjust your dates or gear, please reply to ${OAP_CONTACT_EMAIL} or visit Base Camp (${BASE_CAMP_HOURS_LABEL}).`,
+      `If you have questions or would like to adjust your dates or gear, please reply to ${OAP_CONTACT_EMAIL} or visit Base Camp (${hoursLabel}).`,
       '',
       'Best regards,',
       OAP_PROGRAM_NAME,
@@ -334,7 +474,10 @@ export function buildDenialEmailDraft(
   };
 }
 
-export function buildStudentContactEmailDraft(reservation: Reservation): { to: string; subject: string; text: string } {
+export function buildStudentContactEmailDraft(
+  reservation: Reservation,
+  hoursLabel: string = BASE_CAMP_HOURS_LABEL
+): { to: string; subject: string; text: string } {
   return {
     to: reservation.user.email,
     subject: `${OAP_PROGRAM_NAME} — Regarding Reservation #${reservation.id}`,
@@ -348,7 +491,7 @@ export function buildStudentContactEmailDraft(reservation: Reservation): { to: s
       '',
       '[Write your message here]',
       '',
-      `Base Camp Pickup Hours: ${BASE_CAMP_HOURS_LABEL}`,
+      `Base Camp Pickup Hours: ${hoursLabel}`,
       `Contact: ${OAP_CONTACT_EMAIL}`,
       '',
       'Best regards,',

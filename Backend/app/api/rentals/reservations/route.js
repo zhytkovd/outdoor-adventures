@@ -6,6 +6,7 @@ import {
   RentalError,
 } from '../../../../lib/rentals/reservations';
 import { sendRentalEmail, buildReceiptEmail } from '../../../../lib/rentals/email';
+import { getRentalHours } from '../../../../lib/rentals/hours';
 
 export const dynamic = 'force-dynamic';
 
@@ -53,7 +54,11 @@ export async function POST(request) {
 
     let emailResult = null;
     if (body.sendEmail !== false && created?.user?.email) {
-      const { subject, text } = buildReceiptEmail({ reservation: created });
+      const hours = await getRentalHours();
+      const { subject, text } = buildReceiptEmail({
+        reservation: created,
+        hoursLabel: hours.label,
+      });
       emailResult = await sendRentalEmail({
         to: created.user.email,
         subject,

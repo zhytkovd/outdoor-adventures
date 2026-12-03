@@ -11,6 +11,7 @@ import type {
   ReservationItem,
   Fulfillment,
   RentalUserAnalytics,
+  RentalHoursConfig,
 } from './types';
 import { roleLabel } from './types';
 import {
@@ -24,6 +25,8 @@ import {
   markGearReadyInDb,
   fetchRentalUserAnalytics,
   computeRentalUserAnalyticsFromReservations,
+  updateRentalHours,
+  formatRentalHoursLabel,
   formatDateTimeShort,
   formatDateTimeFull,
   buildMailtoHref,
@@ -31,14 +34,11 @@ import {
   buildStudentContactEmailDraft,
   OAP_SHORT_NAME,
   OAP_CONTACT_EMAIL,
-  BASE_CAMP_HOURS_LABEL,
-  DEFAULT_PICKUP_TIME,
-  DEFAULT_RETURN_TIME,
 } from './api';
 import {
   C, Btn, IconBtn, SearchField, StatusBadge, EmptyState, Modal,
   Textarea, Field, TextInput, SelectInput, DateInput, TimeInput,
-  AlertBanner, Card, Pagination, EyeIcon, EditIcon, MailIcon, PlusIcon, XIcon,
+  AlertBanner, Card, Pagination, EyeIcon, EditIcon, MailIcon, PlusIcon, XIcon, ClockIcon,
 } from '@/components/rentals/ui';
 
 const RESERVATIONS_PAGE_SIZE = 10;
@@ -221,16 +221,150 @@ function DenyReservationModal({
   );
 }
 
+// ── Base Camp Hours modal (OAP Staff configurable pickup/return schedule) ────
+const WEEKDAY_BUTTONS = [
+  { day: 0, short: 'Sun', full: 'Sunday' },
+  { day: 1, short: 'Mon', full: 'Monday' },
+  { day: 2, short: 'Tue', full: 'Tuesday' },
+  { day: 3, short: 'Wed', full: 'Wednesday' },
+  { day: 4, short: 'Thu', full: 'Thursday' },
+  { day: 5, short: 'Fri', full: 'Friday' },
+  { day: 6, short: 'Sat', full: 'Saturday' },
+];
+
+function BaseCampHoursModal({
+  currentHours,
+  onClose,
+  onSaved,
+  showToast,
+}: {
+  currentHours: RentalHoursConfig;
+  onClose: () => void;
+  onSaved: (updated: RentalHoursConfig) => void;
+  showToast: (msg: string) => void;
+}) {
+  const [daysOfWeek, setDaysOfWeek] = useState<number[]>(currentHours.daysOfWeek);
+  const [openTime, setOpenTime] = useState(currentHours.openTime);
+  const [closeTime, setCloseTime] = useState(currentHours.closeTime);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const toggleDay = (day: number) => {
+    setError(null);
+    setDaysOfWeek(prev =>
+      prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day].sort((a, b) => a - b)
+    );
+  };
+
+  const previewLabel = formatRentalHoursLabel(daysOfWeek, openTime, closeTime);
+
+  const handleSave = async () => {
+    setError(null);
+    if (daysOfWeek.length === 0) {
+      setError('Select at least one open day of the week.');
+      return;
+    }
+    if (!openTime || !closeTime || openTime >= closeTime) {
+      setError('Closing time must be after opening time.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const updated = await updateRentalHours({ daysOfWeek, openTime, closeTime });
+      onSaved(updated);
+      showToast(`Base Camp pickup/return hours updated (${updated.label}).`);
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not save Base Camp hours.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Modal
+      title="Base Camp Pickup & Return Hours"
+      onClose={() => !saving && onClose()}
+      footer={
+        <>
+          <Btn variant="ghost" onClick={onClose} disabled={saving}>Cancel</Btn>
+          <Btn variant="primary" onClick={handleSave} disabled={saving}>
+            {saving ? 'Saving…' : 'Save Hours'}
+          </Btn>
+        </>
+      }
+    >
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
+        <AlertBanner
+          variant="info"
+          title="Enforced for self-serve renters"
+          body="Renters can only pick up and return equipment on the open days and hours below (validated in both the UI and backend). OAP staff manual reservations can still override these hours."
+        />
+
+        <Field label="Open days *">
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            {WEEKDAY_BUTTONS.map(d => {
+              const selected = daysOfWeek.includes(d.day);
+              return (
+                <button
+                  key={d.day}
+                  type="button"
+                  onClick={() => toggleDay(d.day)}
+                  title={d.full}
+                  style={{
+                    padding: '7px 12px',
+                    borderRadius: 999,
+                    border: `1px solid ${selected ? C.pine : C.border}`,
+                    backgroundColor: selected ? C.pine : C.surface,
+                    color: selected ? '#fff' : C.ts,
+                    fontSize: 13,
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                    fontFamily: 'inherit',
+                  }}
+                >
+                  {d.short}
+                </button>
+              );
+            })}
+          </div>
+        </Field>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+          <Field label="Open time *">
+            <TimeInput value={openTime} onChange={v => { setOpenTime(v); setError(null); }} />
+          </Field>
+          <Field label="Close time *">
+            <TimeInput value={closeTime} onChange={v => { setCloseTime(v); setError(null); }} />
+          </Field>
+        </div>
+
+        <div style={{ backgroundColor: C.sand, borderRadius: 8, padding: '10px 12px', fontSize: 13, color: C.tp }}>
+          <strong>Schedule preview:</strong> {previewLabel}
+        </div>
+
+        {error && (
+          <div role="alert" style={{ padding: '10px 12px', borderRadius: 8, backgroundColor: '#F8E7E3', color: '#A33B2A', fontSize: 13 }}>
+            {error}
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 // ── Manual Reservation modal (OAP Staff walk-in / phone entry) ───────────────
 function ManualReservationModal({
   gearItems,
   existingReservations,
+  rentalHours,
   onClose,
   onCreated,
   showToast,
 }: {
   gearItems: GearItem[];
   existingReservations: Reservation[];
+  rentalHours: RentalHoursConfig;
   onClose: () => void;
   onCreated: (created: Reservation) => void;
   showToast: (msg: string) => void;
@@ -242,9 +376,9 @@ function ManualReservationModal({
   const [userType, setUserType] = useState<BereaRole>('student');
   const [initialStatus, setInitialStatus] = useState<ReservationStatus>('Approved');
   const [dateNeeded, setDateNeeded] = useState(defaultPickup);
-  const [pickupTime, setPickupTime] = useState(DEFAULT_PICKUP_TIME);
+  const [pickupTime, setPickupTime] = useState(rentalHours.openTime);
   const [returnDate, setReturnDate] = useState(addDays(defaultPickup, 14));
-  const [returnTime, setReturnTime] = useState(DEFAULT_RETURN_TIME);
+  const [returnTime, setReturnTime] = useState(rentalHours.closeTime);
   const [fulfillment, setFulfillment] = useState<Fulfillment>('Pickup');
   const [deliveryLocation, setDeliveryLocation] = useState('');
   const [notes, setNotes] = useState('');
@@ -449,7 +583,7 @@ function ManualReservationModal({
         <AlertBanner
           variant="info"
           title="Walk-in / Manual Reservation"
-          body={`Create a reservation on behalf of a student, faculty, or staff member. Inventory decrements immediately. Default return: 2 weeks (14 days max). Hours: ${BASE_CAMP_HOURS_LABEL}.`}
+          body={`Create a reservation on behalf of a student, faculty, or staff member. Inventory decrements immediately. Default return: 2 weeks (14 days max). Standard Base Camp hours: ${rentalHours.label} (staff manual entries may override hours).`}
         />
 
         {knownRenters.length > 0 && (
@@ -1207,6 +1341,8 @@ interface Props {
   setGearItems: (items: GearItem[]) => void;
   reservations: Reservation[];
   setReservations: (r: Reservation[]) => void;
+  rentalHours: RentalHoursConfig;
+  setRentalHours: (hours: RentalHoursConfig) => void;
   refreshRentalData: () => Promise<void>;
   showToast: (msg: string) => void;
 }
@@ -1217,6 +1353,8 @@ export function StaffDashboard({
   setGearItems,
   reservations,
   setReservations,
+  rentalHours,
+  setRentalHours,
   refreshRentalData,
   showToast,
 }: Props) {
@@ -1230,6 +1368,7 @@ export function StaffDashboard({
   const [denyTarget, setDenyTarget] = useState<Reservation | null>(null);
   const [denying, setDenying] = useState(false);
   const [showManualModal, setShowManualModal] = useState(false);
+  const [showHoursModal, setShowHoursModal] = useState(false);
   const [emailModal, setEmailModal] = useState<{
     to: string;
     recipientName: string;
@@ -1241,7 +1380,7 @@ export function StaffDashboard({
   const flaggedGear = gearItems.filter(g => g.maintenanceCount > 0 || g.needsCleaning || g.condition === 'Damaged');
 
   const openEmailForReservation = (res: Reservation) => {
-    const draft = buildStudentContactEmailDraft(res);
+    const draft = buildStudentContactEmailDraft(res, rentalHours.label);
     setEmailModal({
       to: draft.to,
       recipientName: res.user.name,
@@ -1377,7 +1516,7 @@ export function StaffDashboard({
           showToast(`Reservation ${target.id} denied and notification emailed to ${target.user.email}.`);
         } else {
           // Open pre-filled Email Student modal so staff can send via mail client with 1 click
-          const draft = buildDenialEmailDraft(target, reason);
+          const draft = buildDenialEmailDraft(target, reason, rentalHours.label);
           setEmailModal({
             to: draft.to,
             recipientName: target.user.name,
@@ -1543,7 +1682,7 @@ export function StaffDashboard({
             OAP Reservations — {OAP_SHORT_NAME}
           </h2>
           <p style={{ fontSize: 13, color: C.ts, margin: '4px 0 0' }}>
-            Signed in as OAP Staff: <strong>{staffUser.fullName}</strong> · Base Camp hours: {BASE_CAMP_HOURS_LABEL}
+            Signed in as OAP Staff: <strong>{staffUser.fullName}</strong> · Base Camp hours: <strong>{rentalHours.label}</strong>
           </p>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -1552,6 +1691,9 @@ export function StaffDashboard({
             onChange={v => { setSearch(v); setPage(1); }}
             placeholder="Search by name, B#, email, Item, Res ID…"
           />
+          <Btn variant="secondary" onClick={() => setShowHoursModal(true)}>
+            <ClockIcon /> Base Camp Hours
+          </Btn>
           <Btn variant="primary" onClick={() => setShowManualModal(true)}>
             <PlusIcon size={15} /> Manual Reservation
           </Btn>
@@ -1750,8 +1892,19 @@ export function StaffDashboard({
         <ManualReservationModal
           gearItems={gearItems}
           existingReservations={reservations}
+          rentalHours={rentalHours}
           onClose={() => setShowManualModal(false)}
           onCreated={handleManualReservationCreated}
+          showToast={showToast}
+        />
+      )}
+
+      {/* Base Camp Hours modal */}
+      {showHoursModal && (
+        <BaseCampHoursModal
+          currentHours={rentalHours}
+          onClose={() => setShowHoursModal(false)}
+          onSaved={setRentalHours}
           showToast={showToast}
         />
       )}

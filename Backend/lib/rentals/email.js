@@ -1,8 +1,10 @@
 import net from 'net';
 import tls from 'tls';
+import { DEFAULT_RENTAL_HOURS, formatRentalHoursLabel } from './hours';
 
 export const OAP_CONTACT_EMAIL = 'outdooradventures@berea.edu';
 export const OAP_PROGRAM_NAME = 'Berea College Outdoor Adventures Program (OAP)';
+const DEFAULT_HOURS_LABEL = formatRentalHoursLabel(DEFAULT_RENTAL_HOURS);
 
 export function isSmtpConfigured() {
   return Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
@@ -226,7 +228,7 @@ function formatItemLine(item) {
   return `- ${item.itemName} x${item.quantity} | Pickup/Delivery: ${pickup} | Return: ${ret} | ${loc}`;
 }
 
-export function buildDenialEmail({ reservation, reason }) {
+export function buildDenialEmail({ reservation, reason, hoursLabel = DEFAULT_HOURS_LABEL }) {
   const itemsText = (reservation.items || []).map(formatItemLine).join('\n');
   const subject = `${OAP_PROGRAM_NAME} — Reservation #${reservation.id} Update (Denied)`;
   const text = [
@@ -238,7 +240,7 @@ export function buildDenialEmail({ reservation, reason }) {
     'Requested Equipment:',
     itemsText || '- (See reservation details)',
     '',
-    `If you have questions or would like to adjust your dates/items, please reply to ${OAP_CONTACT_EMAIL} or stop by Base Camp during pickup hours (Mon–Fri, 9:00 AM–5:00 PM).`,
+    `If you have questions or would like to adjust your dates/items, please reply to ${OAP_CONTACT_EMAIL} or stop by Base Camp during pickup hours (${hoursLabel}).`,
     '',
     'Best regards,',
     OAP_PROGRAM_NAME,
@@ -250,7 +252,7 @@ export function buildDenialEmail({ reservation, reason }) {
   return { subject, text };
 }
 
-export function buildReceiptEmail({ reservation }) {
+export function buildReceiptEmail({ reservation, hoursLabel = DEFAULT_HOURS_LABEL }) {
   const itemsText = (reservation.items || []).map(formatItemLine).join('\n');
   const subject = `${OAP_PROGRAM_NAME} — Reservation #${reservation.id} Confirmation`;
   const text = [
@@ -262,7 +264,7 @@ export function buildReceiptEmail({ reservation }) {
     'Reserved Equipment:',
     itemsText || '- (See reservation details)',
     '',
-    'Base Camp Pickup Hours: Mon–Fri, 9:00 AM–5:00 PM',
+    `Base Camp Pickup Hours: ${hoursLabel}`,
     'Standard rental period is up to 2 weeks (14 days).',
     '',
     `Questions? Contact us at ${OAP_CONTACT_EMAIL}.`,
