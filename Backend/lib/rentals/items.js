@@ -89,9 +89,10 @@ function formatDateTime(value) {
   return `${formatDate(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`; // YYYY-MM-DD HH:MM
 }
 
-// Units of each gear item that are out right now: everything currently
-// checked out (even if overdue), plus approved reservations whose window
-// includes today. Reserved sets count against each gear item inside them.
+// Units of each gear item currently held by open reservations: pending,
+// approved, and checked-out reservations immediately decrement available
+// inventory until denied, cancelled, or returned. Reserved sets count
+// against each gear item inside them.
 async function fetchUnitsInUse(db) {
   const [rows] = await db.query(`
     SELECT gear_id, SUM(units) AS units_in_use
@@ -100,10 +101,7 @@ async function fetchUnitsInUse(db) {
       FROM reservation_items ri
       JOIN reservations r ON r.reservation_id = ri.reservation_id
       WHERE ri.gear_id IS NOT NULL
-        AND (
-          r.status = 'checked_out'
-          OR (r.status = 'approved' AND NOW() BETWEEN r.checkout_date AND r.checkin_date)
-        )
+        AND r.status IN ('pending', 'approved', 'checked_out')
 
       UNION ALL
 
@@ -112,10 +110,7 @@ async function fetchUnitsInUse(db) {
       JOIN reservations r ON r.reservation_id = ri.reservation_id
       JOIN set_items si ON si.set_id = ri.set_id
       WHERE ri.set_id IS NOT NULL
-        AND (
-          r.status = 'checked_out'
-          OR (r.status = 'approved' AND NOW() BETWEEN r.checkout_date AND r.checkin_date)
-        )
+        AND r.status IN ('pending', 'approved', 'checked_out')
     ) AS in_use
     GROUP BY gear_id
   `);
@@ -148,8 +143,9 @@ async function fetchGearHistory(db) {
 }
 
 // `db` defaults to the shared pool; pass a single connection to run inside a
-// transaction (e.g. in tests).
-export async function getAllItems(db = pool) {
+// transaction (e.g. in tests). Set `includeHistory: false` for public catalog
+// callers so internal staff usernames and edit notes are not exposed.
+export async function getAllItems(db = pool, { includeHistory = true } = {}) {
   const [[gearRows], [setRows], [setItemRows], unitsInUse, history] = await Promise.all([
     db.query(`
       SELECT g.gear_id, g.name, g.description, g.category_id,
@@ -172,7 +168,7 @@ export async function getAllItems(db = pool) {
     `),
     db.query(`SELECT set_id, gear_id, quantity FROM set_items`),
     fetchUnitsInUse(db),
-    fetchGearHistory(db),
+    includeHistory ? fetchGearHistory(db) : Promise.resolve(new Map()),
   ]);
 
   const gearById = new Map();
