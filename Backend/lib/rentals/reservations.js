@@ -503,6 +503,9 @@ export async function createReservationInDb(payload, staffAccount = null, renter
 
   const conn = await pool.getConnection();
   try {
+    // Use READ COMMITTED for this transaction so availability checks after
+    // SELECT ... FOR UPDATE see newly committed reservations instead of a stale snapshot.
+    await conn.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
     await conn.beginTransaction();
 
     // Only trust staff identity from the verified session cookie (never payload.staffId).
@@ -569,7 +572,7 @@ export async function createReservationInDb(payload, staffAccount = null, renter
     const sortedGearIds = Array.from(gearIdsToLock).sort((a, b) => a - b);
     if (sortedGearIds.length > 0) {
       await conn.query(
-        `SELECT gear_id FROM gear WHERE gear_id IN (?) FOR UPDATE`,
+        `SELECT gear_id FROM gear WHERE gear_id IN (?) ORDER BY gear_id ASC FOR UPDATE`,
         [sortedGearIds]
       );
     }
@@ -806,7 +809,7 @@ export async function updateReservationInDb(id, body, staffAccount) {
     }
 
     const allowedNext = ALLOWED_STATUS_TRANSITIONS[existing.status];
-    if (allowedNext && !allowedNext.has(nextDbStatus)) {
+    if (!allowedNext || !allowedNext.has(nextDbStatus)) {
       throw new RentalError(
         `Cannot transition reservation from ${statusToApi(existing.status)} to ${statusToApi(nextDbStatus)}.`,
         409
@@ -860,7 +863,8 @@ export async function updateReservationInDb(id, body, staffAccount) {
         }
 
         const dbCondition = conditionToDb(nextMeta.returnCondition);
-        for (const [gearId, qty] of gearQtyMap.entries()) {
+        const sortedGearEntries = [...gearQtyMap.entries()].sort(([a], [b]) => a - b);
+        for (const [gearId, qty] of sortedGearEntries) {
           await conn.query(
             `UPDATE gear
              SET maintenance_count = LEAST(total_quantity, maintenance_count + ?),
