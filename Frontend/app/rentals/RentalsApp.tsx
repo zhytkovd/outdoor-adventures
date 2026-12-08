@@ -2,11 +2,19 @@
 
 import { useState, useCallback, useEffect } from 'react';
 import Link from 'next/link';
-import type { UserRole, UserInfo, CartItem, Reservation, GearItem } from './types';
+import type { UserRole, UserInfo, CartItem, Reservation, GearItem, RentalHoursConfig } from './types';
 import { roleLabel } from './types';
 import {
   fetchGearItems,
   fetchReservations,
+  fetchMyReservations,
+  fetchRentalHours,
+  getRenterSession,
+  signOutRenter,
+  DEFAULT_RENTAL_HOURS,
+  OAP_SHORT_NAME,
+  OAP_PROGRAM_NAME,
+  OAP_CONTACT_EMAIL,
 } from './api';
 import { SignInGate, ReservationLookupModal } from './SignInGate';
 import { StaffLogin } from './StaffLogin';
@@ -43,56 +51,123 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
   const [cart, setCart] = useState<CartItem[]>([]);
   const [gearItems, setGearItems] = useState<GearItem[]>([]);
   const [reservations, setReservations] = useState<Reservation[]>([]);
+  const [rentalHours, setRentalHours] = useState<RentalHoursConfig>(DEFAULT_RENTAL_HOURS);
   const [nextResNum, setNextResNum] = useState(101);
   const [toast, setToast] = useState<string | null>(null);
   const [showDropdown, setShowDropdown] = useState(false);
   const [showLookupModal, setShowLookupModal] = useState(false);
-  // Staff portal: checking for an existing session on page load.
-  const [checkingSession, setCheckingSession] = useState(mode === 'staff');
+  // Checking for an existing HttpOnly session cookie (staff or renter) on page load.
+  const [checkingSession, setCheckingSession] = useState(true);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3000);
   }, []);
 
+  // Staff dashboards are only reachable from the staff portal.
+  const isOAPStaff = mode === 'staff' && userInfo?.userType === 'oap';
+  const signedInBNumber = userInfo?.bNumber ?? null;
+
+  const refreshRentalData = useCallback(async () => {
+    const [itemsData, hoursData] = await Promise.all([
+      fetchGearItems(),
+      fetchRentalHours(),
+    ]);
+    if (itemsData.length > 0) setGearItems(itemsData);
+    setRentalHours(hoursData);
+
+    if (isOAPStaff) {
+      const reservationsData = await fetchReservations();
+      setReservations(reservationsData);
+    } else if (mode === 'renter' && signedInBNumber) {
+      const myReservations = await fetchMyReservations();
+      setReservations(myReservations);
+    }
+  }, [isOAPStaff, mode, signedInBNumber]);
+
   useEffect(() => {
     let active = true;
-    async function loadInitialData() {
-      const [itemsData, reservationsData] = await Promise.all([
+    async function loadInitialCatalog() {
+      const [itemsData, hoursData] = await Promise.all([
         fetchGearItems(),
-        fetchReservations(),
+        fetchRentalHours(),
       ]);
       if (!active) return;
       setGearItems(itemsData);
-      setReservations(reservationsData);
+      setRentalHours(hoursData);
     }
-    loadInitialData();
+    loadInitialCatalog();
     return () => {
       active = false;
     };
   }, []);
 
-  // Staff portal: stay signed in after a page refresh.
+  // Load reservations only after authentication:
+  // - OAP staff fetch the full list (and staff-visible gear history) via staff-only routes.
+  // - Renters fetch only their own reservations via GET /api/rentals/reservations/mine.
   useEffect(() => {
-    if (mode !== 'staff') return;
     let active = true;
-    getStaffSession()
-      .catch(() => null)
-      .then(account => {
+    async function loadRoleScopedData() {
+      if (isOAPStaff) {
+        const [itemsData, reservationsData] = await Promise.all([
+          fetchGearItems(),
+          fetchReservations(),
+        ]);
         if (!active) return;
-        if (account) {
-          setUserInfo(staffAccountToUser(account));
-          setRole('staff');
-        }
-        setCheckingSession(false);
-      });
+        setGearItems(itemsData);
+        setReservations(reservationsData);
+      } else if (mode === 'renter' && signedInBNumber) {
+        const myReservations = await fetchMyReservations();
+        if (!active) return;
+        setReservations(myReservations);
+      } else {
+        setReservations([]);
+      }
+    }
+    loadRoleScopedData();
+    return () => {
+      active = false;
+    };
+  }, [isOAPStaff, mode, signedInBNumber]);
+
+  // Stay signed in after a page refresh when a valid HttpOnly session cookie exists;
+  // otherwise reset cleanly to the sign-in gate so no stale client state lingers.
+  useEffect(() => {
+    let active = true;
+    setCheckingSession(true);
+
+    if (mode === 'staff') {
+      getStaffSession()
+        .catch(() => null)
+        .then(account => {
+          if (!active) return;
+          if (account) {
+            setUserInfo(staffAccountToUser(account));
+            setRole('staff');
+          } else {
+            setUserInfo(null);
+          }
+          setCheckingSession(false);
+        });
+    } else {
+      getRenterSession()
+        .catch(() => null)
+        .then(renter => {
+          if (!active) return;
+          if (renter) {
+            setUserInfo(renter);
+            setRole('user');
+          } else {
+            setUserInfo(null);
+          }
+          setCheckingSession(false);
+        });
+    }
+
     return () => {
       active = false;
     };
   }, [mode]);
-
-  // Staff dashboards are only reachable from the staff portal.
-  const isOAPStaff = mode === 'staff' && userInfo?.userType === 'oap';
 
   const handleSignIn = (user: UserInfo) => {
     setUserInfo(user);
@@ -123,8 +198,13 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
   }, []);
 
   const handleSignOut = async () => {
-    if (mode === 'staff') await staffLogout();
+    if (mode === 'staff') {
+      await staffLogout();
+    } else {
+      await signOutRenter();
+    }
     setUserInfo(null);
+    setReservations([]);
     setRole(homeRole);
     setInventory(null);
     setCart([]);
@@ -150,7 +230,7 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
             <div style={{ width: 36, height: 36, borderRadius: '50%', backgroundColor: C.pine, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
               <MountainIcon />
             </div>
-            <span style={{ fontSize: 16, fontWeight: 600, color: C.tp, letterSpacing: '-0.01em' }}>Outdoor Adventure</span>
+            <span style={{ fontSize: 16, fontWeight: 600, color: C.tp, letterSpacing: '-0.01em' }}>{OAP_SHORT_NAME}</span>
             {mode === 'staff' && (
               <span style={{ fontSize: 11, backgroundColor: C.sage, color: C.pine, padding: '2px 8px', borderRadius: 999, fontWeight: 600 }}>
                 Staff Portal
@@ -232,12 +312,10 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
           <InventoryPanel page={inventoryPage ?? null} selectedId={inventory?.id ?? null} navigate={navigateInventory} />
         )}
         {inventoryPage ? null : !userInfo ? (
-          mode === 'staff' ? (
-            checkingSession ? (
-              <p style={{ textAlign: 'center', color: C.ts, fontSize: 14 }}>Loading…</p>
-            ) : (
-              <StaffLogin onLoggedIn={handleStaffLoggedIn} />
-            )
+          checkingSession ? (
+            <p style={{ textAlign: 'center', color: C.ts, fontSize: 14 }}>Loading…</p>
+          ) : mode === 'staff' ? (
+            <StaffLogin onLoggedIn={handleStaffLoggedIn} />
           ) : (
             <SignInGate
               reservations={reservations}
@@ -251,6 +329,9 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
             setGearItems={setGearItems}
             reservations={reservations}
             setReservations={setReservations}
+            rentalHours={rentalHours}
+            setRentalHours={setRentalHours}
+            refreshRentalData={refreshRentalData}
             showToast={showToast}
           />
         ) : role === 'users' && isOAPStaff ? (
@@ -258,6 +339,7 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
         ) : (
           <UserFlow
             gearItems={gearItems}
+            setGearItems={setGearItems}
             userScreen={userScreen}
             setUserScreen={setUserScreen}
             userInfo={userInfo}
@@ -268,6 +350,8 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
             setReservations={setReservations}
             nextResNum={nextResNum}
             setNextResNum={setNextResNum}
+            rentalHours={rentalHours}
+            refreshRentalData={refreshRentalData}
             showToast={showToast}
           />
         )}
@@ -275,8 +359,8 @@ export function RentalsApp({ mode }: { mode: AppMode }) {
 
       {/* Footer */}
       <footer style={{ borderTop: `1px solid ${C.border}`, padding: '14px 32px', textAlign: 'center', fontSize: 13, color: C.td, backgroundColor: C.surface }}>
-        Berea College Outdoor Adventure (OAP)&nbsp;&nbsp;|&nbsp;&nbsp;Base Camp pickup&nbsp;&nbsp;|&nbsp;&nbsp;Questions?&nbsp;
-        <a href="mailto:outdoor@berea.edu" style={{ color: C.ts, textDecoration: 'none' }}>outdoor@berea.edu</a>
+        {OAP_PROGRAM_NAME} (OAP)&nbsp;&nbsp;|&nbsp;&nbsp;Base Camp pickup ({rentalHours.label})&nbsp;&nbsp;|&nbsp;&nbsp;Questions?&nbsp;
+        <a href={`mailto:${OAP_CONTACT_EMAIL}`} style={{ color: C.ts, textDecoration: 'none', fontWeight: 500 }}>{OAP_CONTACT_EMAIL}</a>
       </footer>
 
       {/* Toast */}

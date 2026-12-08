@@ -196,6 +196,14 @@ export function SelectInput({
   );
 }
 
+function localTodayISO(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 export function DateInput({
   value,
   onChange,
@@ -207,8 +215,7 @@ export function DateInput({
   min?: string;
   max?: string;
 }) {
-  const today = new Date().toISOString().split("T")[0];
-
+  const today = localTodayISO();
   return (
     <input
       type="date"
@@ -220,6 +227,36 @@ export function DateInput({
       onFocus={(e) => (e.currentTarget.style.borderColor = C.pine)}
       onBlur={(e) => (e.currentTarget.style.borderColor = C.border)}
     />
+  );
+}
+
+export function TimeInput({
+  value,
+  onChange,
+  min,
+  max,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  min?: string;
+  max?: string;
+}) {
+  return (
+    <div style={{ position: 'relative' }}>
+      <input
+        type="time"
+        min={min}
+        max={max}
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        style={{ ...inputBase, paddingRight: 36, cursor: 'pointer' }}
+        onFocus={e => (e.currentTarget.style.borderColor = C.pine)}
+        onBlur={e => (e.currentTarget.style.borderColor = C.border)}
+      />
+      <span style={{ position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)', pointerEvents: 'none', color: C.ts }}>
+        <ClockIcon />
+      </span>
+    </div>
   );
 }
 
@@ -278,10 +315,11 @@ export function StatusBadge({ status, label = status }: { status: ReservationSta
 }
 
 // ── Alert banner ─────────────────────────────────────────────────────────────
-export function AlertBanner({ variant, title, body }: { variant: 'success' | 'info'; title: string; body?: string }) {
+export function AlertBanner({ variant, title, body }: { variant: 'success' | 'info' | 'warning'; title: string; body?: string }) {
   const styles = {
     success: { bg: '#E8F0E8', border: '#B8D4B8', icon: '✓', iconColor: C.pine },
     info:    { bg: '#EEF3F8', border: '#C0D2E4', icon: 'i', iconColor: '#2D5C7A' },
+    warning: { bg: '#FBF3E0', border: '#E5CFA0', icon: '!', iconColor: '#B98A2E' },
   }[variant];
   return (
     <div style={{ backgroundColor: styles.bg, border: `1px solid ${styles.border}`, borderRadius: 10, padding: '14px 18px', display: 'flex', gap: 12, alignItems: 'flex-start' }}>
@@ -304,7 +342,7 @@ export function Card({ children, className, style }: { children: React.ReactNode
 }
 
 // ── Stepper ──────────────────────────────────────────────────────────────────
-const STEPS = ['Your Info', 'Add Items', 'Confirm', 'Done'];
+const STEPS = ['Your Info', 'Select Gear', 'Your Reservation', 'Submitted'];
 
 export function Stepper({ step }: { step: 1 | 2 | 3 | 4 }) {
   return (
@@ -377,6 +415,90 @@ export function EmptyState({ message, sub }: { message: string; sub?: string }) 
   );
 }
 
+// ── Pagination ───────────────────────────────────────────────────────────────
+export function Pagination({
+  currentPage,
+  totalPages,
+  totalItems,
+  pageSize,
+  onPageChange,
+  itemLabel = 'items',
+}: {
+  currentPage: number;
+  totalPages: number;
+  totalItems: number;
+  pageSize: number;
+  onPageChange: (page: number) => void;
+  itemLabel?: string;
+}) {
+  if (totalItems === 0 || totalPages <= 1) return null;
+
+  const start = (currentPage - 1) * pageSize + 1;
+  const end = Math.min(totalItems, currentPage * pageSize);
+
+  const pages: number[] = [];
+  for (let p = 1; p <= totalPages; p++) {
+    if (p === 1 || p === totalPages || Math.abs(p - currentPage) <= 1) {
+      pages.push(p);
+    }
+  }
+
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 12, marginTop: 20 }}>
+      <span style={{ fontSize: 13, color: C.ts }}>
+        Showing <strong>{start}–{end}</strong> of <strong>{totalItems}</strong> {itemLabel}
+      </span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <Btn
+          variant="secondary"
+          size="sm"
+          disabled={currentPage <= 1}
+          onClick={() => onPageChange(currentPage - 1)}
+        >
+          ← Previous
+        </Btn>
+        {pages.map((p, idx) => {
+          const prev = pages[idx - 1];
+          const showEllipsis = prev && p - prev > 1;
+          return (
+            <React.Fragment key={p}>
+              {showEllipsis && <span style={{ padding: '0 4px', color: C.td, fontSize: 13 }}>…</span>}
+              <button
+                type="button"
+                onClick={() => onPageChange(p)}
+                aria-current={p === currentPage ? 'page' : undefined}
+                style={{
+                  minWidth: 32,
+                  height: 32,
+                  padding: '0 8px',
+                  borderRadius: 8,
+                  border: `1px solid ${p === currentPage ? C.pine : C.border}`,
+                  backgroundColor: p === currentPage ? C.pine : C.surface,
+                  color: p === currentPage ? '#fff' : C.tp,
+                  fontSize: 13,
+                  fontWeight: p === currentPage ? 600 : 500,
+                  cursor: 'pointer',
+                  fontFamily: 'inherit',
+                }}
+              >
+                {p}
+              </button>
+            </React.Fragment>
+          );
+        })}
+        <Btn
+          variant="secondary"
+          size="sm"
+          disabled={currentPage >= totalPages}
+          onClick={() => onPageChange(currentPage + 1)}
+        >
+          Next →
+        </Btn>
+      </div>
+    </div>
+  );
+}
+
 // ── Icons ────────────────────────────────────────────────────────────────────
 export function ChevronDown({ size = 16 }: { size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 16 16" fill="none"><path d="M4 6l4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>;
@@ -389,6 +511,15 @@ export function SearchIcon() {
 }
 export function CalendarIcon() {
   return <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><rect x="2" y="3" width="12" height="11" rx="2" stroke="currentColor" strokeWidth="1.5"/><path d="M5 2v2M11 2v2M2 7h12" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/></svg>;
+}
+export function ClockIcon() {
+  return <svg width="16" height="16" viewBox="0 0 16 16" fill="none"><circle cx="8" cy="8" r="6" stroke="currentColor" strokeWidth="1.5"/><path d="M8 4.8V8l2.2 1.4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+}
+export function MailIcon({ size = 15 }: { size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 16 16" fill="none"><rect x="2" y="3.5" width="12" height="9" rx="1.8" stroke="currentColor" strokeWidth="1.4"/><path d="M2.8 4.5L8 8.5l5.2-4" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round"/></svg>;
+}
+export function PlusIcon({ size = 15 }: { size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 16 16" fill="none"><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"/></svg>;
 }
 export function EyeIcon() {
   return <svg width="15" height="15" viewBox="0 0 16 16" fill="none"><ellipse cx="8" cy="8" rx="6" ry="4" stroke="currentColor" strokeWidth="1.5"/><circle cx="8" cy="8" r="1.5" fill="currentColor"/></svg>;

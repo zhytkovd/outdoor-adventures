@@ -38,7 +38,7 @@ export function StaffLogin({ onLoggedIn }: { onLoggedIn: (account: StaffAccount)
           Staff Sign In
         </h1>
         <p style={{ fontSize: 15, color: C.ts, marginTop: 8 }}>
-          For Outdoor Adventure Program staff: manage reservations, check gear in and out, and manage users.
+          For Outdoor Adventures Program staff: manage reservations, check gear in and out, and manage users.
         </p>
       </div>
 
