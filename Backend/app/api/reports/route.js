@@ -7,6 +7,9 @@ import {
   getRentalHistory,
   getGearDemand,
   getActiveUsers,
+  getDonors,
+  getContributions,
+  getDonorStats,
 } from "../../../lib/reports/reports";
 
 import {
@@ -45,6 +48,9 @@ export async function GET(request) {
     const rentalHistory = await getRentalHistory(filter);
     const gearDemand = await getGearDemand(filter);
     const activeUsers = await getActiveUsers();
+    const donors = await getDonors();
+    const contributions = await getContributions();
+    const donorStats = await getDonorStats();
 
     return Response.json({
       rentalStats,
@@ -53,6 +59,9 @@ export async function GET(request) {
       rentalHistory,
       gearDemand,
       activeUsers,
+      donors,
+      contributions,
+      donorStats,
     });
 
   } catch (error) {

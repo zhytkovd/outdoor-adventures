@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Card } from "@/components/rentals/ui";
 import { RentalBadge, headingStyle } from "../InventoryUi";
 import type { Gear, RentalStatus, ReportsResponse } from "../types";
-import { DonorReport } from "./DonorReport";
+import { DonorReport, type DonorReportData } from "./DonorReport";
 
 const periods = [
   { key: "all", label: "All time" },
@@ -121,7 +121,7 @@ export function ReportsPage({ gear }: { gear: Gear[] }) {
   const [period, setPeriod] = useState<ReportPeriod>("all");
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
-  const [data, setData] = useState<ReportsResponse | null>(null);
+  const [data, setData] = useState<(ReportsResponse & DonorReportData) | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
@@ -134,9 +134,10 @@ export function ReportsPage({ gear }: { gear: Gear[] }) {
   const customReversed =
     period === "custom" && !customIncomplete && !customInvalid && start > end;
   const validFilters = !customIncomplete && !customInvalid && !customReversed;
+  const loadDonorsWithoutRentalFilters = activeTab === "donors" && !validFilters;
 
   useEffect(() => {
-    if (!validFilters) {
+    if (!validFilters && !loadDonorsWithoutRentalFilters) {
       setData(null);
       setError(null);
       setLoading(false);
@@ -150,8 +151,10 @@ export function ReportsPage({ gear }: { gear: Gear[] }) {
       setError(null);
       setData(null);
 
-      const params = new URLSearchParams({ period });
-      if (period === "custom") {
+      const params = new URLSearchParams({
+        period: loadDonorsWithoutRentalFilters ? "all" : period,
+      });
+      if (!loadDonorsWithoutRentalFilters && period === "custom") {
         params.set("startDate", start);
         params.set("endDate", end);
       }
@@ -169,7 +172,7 @@ export function ReportsPage({ gear }: { gear: Gear[] }) {
           );
         }
 
-        const result: ReportsResponse = await response.json();
+        const result: ReportsResponse & DonorReportData = await response.json();
         if (!controller.signal.aborted) setData(result);
       } catch (err) {
         if (!controller.signal.aborted) {
@@ -185,7 +188,7 @@ export function ReportsPage({ gear }: { gear: Gear[] }) {
 
     void loadReports();
     return () => controller.abort();
-  }, [period, start, end, validFilters, retry]);
+  }, [period, start, end, validFilters, loadDonorsWithoutRentalFilters, retry]);
 
   // The existing gear endpoint supplies category labels; demand totals come from Reports API.
   const categoriesByGearId = new Map(
@@ -575,7 +578,17 @@ export function ReportsPage({ gear }: { gear: Gear[] }) {
         </div>
       )}
 
-      {activeTab === "donors" && <DonorReport />}
+      {activeTab === "donors" && (
+        <DonorReport
+          data={data}
+          loading={loading}
+          loadError={error}
+          reload={() => {
+            setLoading(true);
+            setRetry((value) => value + 1);
+          }}
+        />
+      )}
     </div>
   );
 }
