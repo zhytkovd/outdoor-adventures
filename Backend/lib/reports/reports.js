@@ -231,6 +231,183 @@ async function getGearDemand(filters) {
   };
 }
 
+async function createDonor(info) {
+  const [result] = await pool.query(`
+    INSERT INTO donors (
+      name, email, phone, notes, type, contact_name
+    )
+    VALUES (?, ?, ?, ?, ?, ?)
+  `, [
+    info.name,
+    info.email ?? null,
+    info.phone ?? null,
+    info.notes ?? null,
+    info.type ?? "individual",
+    info.contact_name ?? null
+  ]);
+
+  return result.insertId;
+}
+
+async function deleteDonor(id) {
+  const [result] = await pool.query(`
+    DELETE FROM donors
+    WHERE id = ?
+  `, [id]);
+
+  return result.affectedRows > 0;
+}
+
+
+async function getDonors() {
+  const [rows] = await pool.query(`
+    SELECT *
+    FROM donors
+    ORDER BY name ASC
+  `);
+  return rows;
+}
+
+async function updateDonorInfo(id, info) {
+  const [result] = await pool.query(`
+    UPDATE donors
+    SET
+      name = ?,
+      email = ?,
+      phone = ?,
+      notes = ?,
+      type = ?,
+      contact_name = ?
+    WHERE id = ?
+  `, [
+    info.name,
+    info.email ?? null,
+    info.phone ?? null,
+    info.notes ?? null,
+    info.type,
+    info.contact_name ?? null,
+    id
+  ]);
+
+  return result.affectedRows > 0;
+}
+
+
+async function getDonorStats() {
+  const [rows] = await pool.query(`
+    SELECT
+      COALESCE(SUM(estimated_value), 0) AS total_support,
+      COALESCE(SUM(gear_items), 0) AS gear_donated,
+      COUNT(DISTINCT donor_id) AS total_donors
+    FROM donor_contributions
+  `);
+
+  return rows[0];
+}
+
+async function getDonorById(id) {
+  const [rows] = await pool.query(`
+    SELECT *
+    FROM donors
+    WHERE id = ?
+  `, [id]);
+
+  return rows[0] ?? null;
+}
+
+async function createContribution(info) {
+  const [result] = await pool.query(`
+    INSERT INTO donor_contributions (
+      donor_id,
+      estimated_value,
+      gear_items,
+      gift_date,
+      type
+    )
+    VALUES (?, ?, ?, ?, ?)
+  `, [
+    info.donor_id,
+    info.estimated_value ?? 0,
+    info.gear_items ?? 0,
+    info.gift_date,
+    info.type
+  ]);
+
+  return result.insertId;
+}
+
+async function deleteContribution(id) {
+  const [result] = await pool.query(`
+    DELETE FROM donor_contributions
+    WHERE id = ?
+  `, [id]);
+
+  return result.affectedRows > 0;
+}
+
+async function getContributionById(id) {
+  const [rows] = await pool.query(`
+    SELECT
+      dc.*,
+      d.name AS donor_name
+    FROM donor_contributions dc
+    JOIN donors d ON dc.donor_id = d.id
+    WHERE dc.id = ?
+  `, [id]);
+
+  return rows[0] ?? null;
+}
+
+
+async function getContributions() {
+  const [rows] = await pool.query(`
+    SELECT
+      dc.*,
+      d.name AS donor_name
+    FROM donor_contributions dc
+    JOIN donors d ON dc.donor_id = d.id
+    ORDER BY dc.gift_date DESC
+  `);
+
+  return rows;
+}
+
+
+async function updateContributionInfo(id, info) {
+  const [result] = await pool.query(`
+    UPDATE donor_contributions
+    SET
+      donor_id = ?,
+      estimated_value = ?,
+      gear_items = ?,
+      gift_date = ?,
+      type = ?
+    WHERE id = ?
+  `, [
+    info.donor_id,
+    info.estimated_value,
+    info.gear_items,
+    info.gift_date,
+    info.type,
+    id
+  ]);
+
+  return result.affectedRows > 0;
+}
+
+async function getContributionsByDonorId(id) {
+  const [rows] = await pool.query(`
+    SELECT *
+    FROM donor_contributions
+    WHERE donor_id = ?
+    ORDER BY gift_date DESC
+  `, [id]);
+
+  return rows;
+}
+
+
+
 async function getActiveUsers() {
   const [rows] = await pool.query(`
     SELECT
@@ -242,11 +419,35 @@ async function getActiveUsers() {
   return Number(rows[0].activeUsers);
 }
 
+
 module.exports = {
+  // Rental reports
   getRentalStats,
   getRentalStatusBreakdown,
-  getGearStatusBreakdown,
   getRentalHistory,
+
+  // Gear reports
+  getGearStatusBreakdown,
   getGearDemand,
+
+  // User reports
   getActiveUsers,
+
+  // Donor management
+  getDonors,
+  getDonorById,
+  createDonor,
+  updateDonorInfo,
+  deleteDonor,
+
+  // Contribution management
+  getContributions,
+  getContributionById,
+  getContributionsByDonorId,
+  createContribution,
+  updateContributionInfo,
+  deleteContribution,
+
+  // Donor reports
+  getDonorStats,
 };
