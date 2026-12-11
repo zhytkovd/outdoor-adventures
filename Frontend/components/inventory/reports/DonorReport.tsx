@@ -1,7 +1,7 @@
 'use client';
 
 import { useRef, useState, type FormEvent } from 'react';
-import { Btn, Card, DateInput, Modal, SelectInput, TextInput } from '@/components/rentals/ui';
+import { Btn, Card, DateInput, Modal, SelectInput, Textarea, TextInput } from '@/components/rentals/ui';
 
 const contributionTypes = ['Grant', 'Gear', 'Campaign', 'Other'] as const;
 type ContributionType = typeof contributionTypes[number];
@@ -49,7 +49,15 @@ const emptyContributionForm = {
   items: '',
   giftDate: '',
 };
-const emptyDonorForm = { id: null as number | null, name: '', type: 'individual' as DonorType };
+const emptyDonorForm = {
+  id: null as number | null,
+  name: '',
+  type: 'individual' as DonorType,
+  email: '',
+  phone: '',
+  contact_name: '',
+  notes: '',
+};
 const currency = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
 const giftDateFormat = new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeZone: 'UTC' });
 
@@ -76,6 +84,7 @@ export function DonorReport({ data, loading, loadError, reload }: {
   reload: () => void;
 }) {
   const [form, setForm] = useState<typeof emptyContributionForm | null>(null);
+  const [showDonors, setShowDonors] = useState(false);
   const [donorForm, setDonorForm] = useState<typeof emptyDonorForm | null>(null);
   const [deletion, setDeletion] = useState<{ kind: 'donor' | 'contribution'; id: number; name: string } | null>(null);
   const [formError, setFormError] = useState('');
@@ -155,38 +164,65 @@ export function DonorReport({ data, loading, loadError, reload }: {
     }, id ? 'Contribution updated.' : 'Contribution saved.', setFormError);
   }
 
-  function selectDonor(id: string) {
-    const donor = data?.donors.find(entry => String(entry.id) === id);
+  function openDonor(donor?: Donor) {
     setDialogError('');
-    setDonorForm(donor ? { id: donor.id, name: donor.name, type: donor.type } : emptyDonorForm);
+    setDonorForm(donor ? {
+      id: donor.id,
+      name: donor.name,
+      type: donor.type,
+      email: donor.email ?? '',
+      phone: donor.phone ?? '',
+      contact_name: donor.contact_name ?? '',
+      notes: donor.notes ?? '',
+    } : emptyDonorForm);
   }
 
   function submitDonor(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!donorForm || !data) return;
-    const { id, type } = donorForm;
+    const { id, type, notes } = donorForm;
     const name = donorForm.name.trim();
     if (!name || name.length > 255) {
       setDialogError('Enter a donor name of up to 255 characters.');
       return;
     }
-    const donor = data.donors.find(entry => entry.id === id);
-    if (id && !donor) {
+    if (id !== null && !data.donors.some(entry => entry.id === id)) {
       setDialogError('This donor is no longer available.');
       return;
     }
 
+    const fields = {
+      name,
+      type,
+      email: donorForm.email.trim() || null,
+      phone: donorForm.phone.trim() || null,
+      contact_name: donorForm.contact_name.trim() || null,
+      notes: notes.trim() ? notes : null,
+    };
+    const optionalFieldLimits = [
+      [fields.email, 255, 'Email'],
+      [fields.phone, 30, 'Phone number'],
+      [fields.contact_name, 255, 'Contact name'],
+      [fields.notes, 16_383, 'Notes'],
+    ] as const;
+    const tooLong = optionalFieldLimits.find(([value, limit]) => value !== null && value.length > limit);
+    if (tooLong) {
+      const [, limit, label] = tooLong;
+      setDialogError(label + ' must be ' + limit.toLocaleString('en-US') + ' characters or fewer.');
+      return;
+    }
+
     void save(async () => {
-      if (donor) {
-        const { email, phone, contact_name, notes } = donor;
-        await mutate(donorsApi + '/' + donor.id, 'PUT', 'update the donor',
-          { name, type, email, phone, contact_name, notes });
+      if (id !== null) {
+        await mutate(donorsApi + '/' + id, 'PUT', 'update the donor', fields);
       } else {
-        const created = await mutate(donorsApi, 'POST', 'register the donor', { name, type });
+        const created = await mutate(donorsApi, 'POST', 'register the donor', fields);
         if (!Number.isInteger(created?.donor_id) || created.donor_id <= 0) {
           throw new Error('The server did not return a donor ID.');
         }
-        setForm(current => current && { ...current, donorId: String(created.donor_id) });
+        if (!showDonors) {
+          setForm(current => current && { ...current, donorId: String(created.donor_id) });
+        }
       }
       setDonorForm(null);
     }, id ? 'Donor updated.' : 'Donor registered.', setDialogError);
@@ -224,6 +260,10 @@ export function DonorReport({ data, loading, loadError, reload }: {
 
   const { donors, contributions, donorStats } = data;
   const donorOptions = donors.map(donor => ({ label: donor.name, value: String(donor.id) }));
+  const tableHeaders = showDonors
+    ? ['Donor', 'Type', 'Actions']
+    : ['Donor', 'Type', 'Estimated value', 'Gear items', 'Gift date', 'Actions'];
+  const hasRows = showDonors ? donors.length > 0 : contributions.length > 0;
 
   return (
     <div className="space-y-5">
@@ -241,20 +281,24 @@ export function DonorReport({ data, loading, loadError, reload }: {
       </div>
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border-col px-5 py-4">
-          <h3 className="font-semibold text-text-p">Donor Contributions</h3>
+          <h3 className="font-semibold text-text-p">{showDonors ? 'Registered Donors' : 'Donor Contributions'}</h3>
           <div className="flex flex-wrap gap-2">
-            <Btn variant="secondary" disabled={saving} onClick={() => selectDonor('')}>Manage Donors</Btn>
-            {!form && <Btn disabled={saving} onClick={() => openContribution()}>Add Contribution</Btn>}
+            <Btn variant="secondary" disabled={saving} onClick={() => setShowDonors(!showDonors)}>
+              {showDonors ? 'View Contributions' : 'Manage Donors'}
+            </Btn>
+            {showDonors ? (
+              <Btn disabled={saving} onClick={() => openDonor()}>Register Donor</Btn>
+            ) : !form && <Btn disabled={saving} onClick={() => openContribution()}>Add Contribution</Btn>}
           </div>
         </div>
-        {form && (
+        {form && !showDonors && (
           <form onSubmit={submitContribution} className="space-y-4 border-b border-border-col p-5">
             <fieldset disabled={saving} className="grid gap-4 sm:grid-cols-2">
               <div className="grid gap-1">
                 <label className="grid gap-1 text-sm font-medium">Donor
                   <SelectInput value={form.donorId} onChange={donorId => setForm({ ...form, donorId })} options={donorOptions} placeholder="Select a donor" />
                 </label>
-                <div><Btn variant="ghost" size="sm" onClick={() => selectDonor('')}>Register Donor</Btn></div>
+                <div><Btn variant="ghost" size="sm" onClick={() => openDonor()}>Register Donor</Btn></div>
               </div>
               <label className="grid content-start gap-1 text-sm font-medium">Contribution type
                 <SelectInput value={form.type} onChange={type => setForm({ ...form, type: type as ContributionType })} options={contributionTypes.map(value => ({ label: value, value }))} />
@@ -277,20 +321,36 @@ export function DonorReport({ data, loading, loadError, reload }: {
           </form>
         )}
         {status && <p role="status" className="px-5 py-3 text-sm text-pine">{status}</p>}
-        {contributions.length === 0 ? (
-          <p className="p-5 text-sm text-text-s">No contributions have been recorded yet.</p>
+        {!hasRows ? (
+          <p className="p-5 text-sm text-text-s">
+            {showDonors ? 'No donors have been registered yet.' : 'No contributions have been recorded yet.'}
+          </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="bg-table-hd text-left text-xs text-text-s">
-                  {['Donor', 'Type', 'Estimated value', 'Gear items', 'Gift date', 'Actions'].map(label => (
+                  {tableHeaders.map(label => (
                     <th key={label} scope="col" className="px-5 py-3 font-medium">{label}</th>
                   ))}
                 </tr>
               </thead>
               <tbody className="divide-y divide-border-col">
-                {contributions.map(entry => (
+                {showDonors ? donors.map(donor => (
+                  <tr key={donor.id}>
+                    <th scope="row" className="px-5 py-3 text-left font-medium">{donor.name}</th>
+                    <td className="px-5 py-3 capitalize">{donor.type}</td>
+                    <td className="px-5 py-3">
+                      <div className="flex gap-2">
+                        <Btn variant="secondary" size="sm" disabled={saving} onClick={() => openDonor(donor)}>Edit Donor</Btn>
+                        <Btn variant="ghost" size="sm" disabled={saving} onClick={() => {
+                          setDialogError('');
+                          setDeletion({ kind: 'donor', id: donor.id, name: donor.name });
+                        }}>Delete Donor</Btn>
+                      </div>
+                    </td>
+                  </tr>
+                )) : contributions.map(entry => (
                   <tr key={entry.id}>
                     <th scope="row" className="px-5 py-3 text-left font-medium">{entry.donor_name}</th>
                     <td className="px-5 py-3">{entry.type}</td>
@@ -299,11 +359,11 @@ export function DonorReport({ data, loading, loadError, reload }: {
                     <td className="whitespace-nowrap px-5 py-3">{giftDateFormat.format(new Date(entry.gift_date.slice(0, 10) + 'T00:00:00Z'))}</td>
                     <td className="px-5 py-3">
                       <div className="flex gap-2">
-                        <Btn variant="secondary" size="sm" disabled={saving} onClick={() => openContribution(entry)}>Edit</Btn>
+                        <Btn variant="secondary" size="sm" disabled={saving} onClick={() => openContribution(entry)}>Edit Contribution</Btn>
                         <Btn variant="ghost" size="sm" disabled={saving} onClick={() => {
                           setDialogError('');
                           setDeletion({ kind: 'contribution', id: entry.id, name: entry.donor_name });
-                        }}>Delete</Btn>
+                        }}>Delete Contribution</Btn>
                       </div>
                     </td>
                   </tr>
@@ -314,15 +374,10 @@ export function DonorReport({ data, loading, loadError, reload }: {
         )}
       </Card>
 
-      {donorForm && !deletion && (
-        <Modal title="Manage Donors" onClose={() => { if (!saving) setDonorForm(null); }}>
+      {donorForm && (
+        <Modal title={donorForm.id ? 'Edit Donor' : 'Register Donor'} onClose={() => { if (!saving) setDonorForm(null); }}>
           <form onSubmit={submitDonor} className="space-y-4">
-            <fieldset disabled={saving} className="grid gap-4">
-              {donors.length > 0 && (
-                <label className="grid gap-1 text-sm font-medium">Donor
-                  <SelectInput value={donorForm.id?.toString() ?? ''} onChange={selectDonor} options={donorOptions} placeholder="New donor" />
-                </label>
-              )}
+            <fieldset disabled={saving} className="grid gap-4 sm:grid-cols-2">
               <label className="grid gap-1 text-sm font-medium">Donor name
                 <TextInput value={donorForm.name} onChange={name => setDonorForm({ ...donorForm, name })} />
               </label>
@@ -332,18 +387,22 @@ export function DonorReport({ data, loading, loadError, reload }: {
                   { label: 'Organization', value: 'organization' },
                 ]} />
               </label>
+              <label className="grid gap-1 text-sm font-medium sm:col-span-2">Contact name (optional)
+                <TextInput value={donorForm.contact_name} onChange={contact_name => setDonorForm({ ...donorForm, contact_name })} />
+              </label>
+              <label className="grid gap-1 text-sm font-medium">Email (optional)
+                <TextInput autoComplete="email" value={donorForm.email} onChange={email => setDonorForm({ ...donorForm, email })} />
+              </label>
+              <label className="grid gap-1 text-sm font-medium">Phone number (optional)
+                <TextInput autoComplete="tel" value={donorForm.phone} onChange={phone => setDonorForm({ ...donorForm, phone })} />
+              </label>
+              <label className="grid gap-1 text-sm font-medium sm:col-span-2">Notes (optional)
+                <Textarea value={donorForm.notes} onChange={notes => setDonorForm({ ...donorForm, notes })} />
+              </label>
             </fieldset>
             {dialogError && <p role="alert" className="text-sm text-clay">{dialogError}</p>}
             <div className="flex flex-wrap gap-2">
               <Btn type="submit" disabled={saving}>{donorForm.id ? 'Update Donor' : 'Register Donor'}</Btn>
-              {donorForm.id !== null && (
-                <Btn variant="destructive" disabled={saving} onClick={() => {
-                  const donor = donors.find(entry => entry.id === donorForm.id);
-                  if (!donor) return;
-                  setDialogError('');
-                  setDeletion({ kind: 'donor', id: donor.id, name: donor.name });
-                }}>Delete Donor</Btn>
-              )}
               <Btn variant="secondary" disabled={saving} onClick={() => setDonorForm(null)}>Cancel</Btn>
             </div>
           </form>
@@ -362,7 +421,9 @@ export function DonorReport({ data, loading, loadError, reload }: {
           }
         >
           <p className="text-sm text-text-p">
-            {deletion.kind === 'donor' ? 'Delete ' + deletion.name + '?' : 'Delete the contribution from ' + deletion.name + '?'}
+            {deletion.kind === 'donor'
+              ? 'Delete ' + deletion.name + ' and remove them from the donor dropdown?'
+              : 'Delete the contribution from ' + deletion.name + '? To remove the donor from the dropdown, use Manage Donors.'}
           </p>
           {dialogError && <p role="alert" className="mt-3 text-sm text-clay">{dialogError}</p>}
         </Modal>
