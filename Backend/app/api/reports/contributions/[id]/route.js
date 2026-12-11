@@ -85,12 +85,12 @@ export async function PUT(request, { params }) {
       );
     }
 
-    const result = await updateContributionInfo(
+    const updated = await updateContributionInfo(
       contributionId,
       body
     );
 
-    if (result.affectedRows === 0) {
+    if (!updated) {
       return Response.json(
         { error: "Contribution not found" },
         { status: 404 }

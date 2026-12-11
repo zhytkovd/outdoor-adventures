@@ -39,8 +39,6 @@ export interface DonorReportData {
 
 const reportsApi = '/api/reports';
 const donorsApi = reportsApi + '/donors';
-// The current backend registers donor detail handlers under /doners.
-const donorDetailApi = reportsApi + '/doners';
 const contributionsApi = reportsApi + '/contributions';
 
 const emptyContributionForm = {
@@ -181,7 +179,7 @@ export function DonorReport({ data, loading, loadError, reload }: {
     void save(async () => {
       if (donor) {
         const { email, phone, contact_name, notes } = donor;
-        await mutate(donorDetailApi + '/' + donor.id, 'PUT', 'update the donor',
+        await mutate(donorsApi + '/' + donor.id, 'PUT', 'update the donor',
           { name, type, email, phone, contact_name, notes });
       } else {
         const created = await mutate(donorsApi, 'POST', 'register the donor', { name, type });
@@ -197,7 +195,7 @@ export function DonorReport({ data, loading, loadError, reload }: {
   function confirmDeletion() {
     if (!deletion) return;
     const { kind, id } = deletion;
-    const path = kind === 'donor' ? donorDetailApi : contributionsApi;
+    const path = kind === 'donor' ? donorsApi : contributionsApi;
     void save(async () => {
       await mutate(path + '/' + id, 'DELETE', 'delete the ' + kind);
       if (kind === 'donor') {

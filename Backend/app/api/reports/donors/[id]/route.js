@@ -74,9 +74,9 @@ export async function PUT(request, { params }) {
       );
     }
 
-    const result = await updateDonorInfo(donorId, body);
+    const updated = await updateDonorInfo(donorId, body);
 
-    if (result.affectedRows === 0) {
+    if (!updated) {
       return Response.json(
         { error: "Donor not found" },
         { status: 404 }
